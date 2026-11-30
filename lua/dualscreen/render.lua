@@ -92,34 +92,44 @@ function render.apply_crt(canvas, w, h)
     love.graphics.push()
     love.graphics.origin()
     love.graphics.setCanvas(canvas)
-    love.graphics.setColor(0, 0, 0, 1)
-    love.graphics.rectangle("fill", 0, 0, w, B)
-    love.graphics.rectangle("fill", 0, h - B, w, B)
-    love.graphics.rectangle("fill", 0, 0, B, h)
-    love.graphics.rectangle("fill", w - B, 0, B, h)
+    local ok, err = pcall(function()
+        love.graphics.setColor(0, 0, 0, 1)
+        love.graphics.rectangle("fill", 0, 0, w, B)
+        love.graphics.rectangle("fill", 0, h - B, w, B)
+        love.graphics.rectangle("fill", 0, 0, B, h)
+        love.graphics.rectangle("fill", w - B, 0, B, h)
 
-    local c = crt * 0.3
-    shader:send("distortion_fac", { 1.0 + 0.07 * c / 100, 1.0 + 0.1 * c / 100 })
-    shader:send("scale_fac", { 1.0 - 0.008 * c / 100, 1.0 - 0.008 * c / 100 })
-    shader:send("feather_fac", 0.01)
-    shader:send("bloom_fac", (G.SETTINGS.GRAPHICS.bloom or 1) - 1)
-    shader:send("time", 400 + G.TIMERS.REAL)
-    shader:send("noise_fac", 0.001 * c / 100)
-    shader:send("crt_intensity", 0.16 * c / 100)
-    shader:send("glitch_intensity", 0)
-    shader:send("scanlines", h * 0.75)
-    shader:send("mouse_screen_pos", { w / 2, h / 2 })
-    shader:send("screen_scale", G.TILESCALE * G.TILESIZE)
-    shader:send("hovering", 1)
+        local c = crt * 0.3
+        shader:send("distortion_fac", { 1.0 + 0.07 * c / 100, 1.0 + 0.1 * c / 100 })
+        shader:send("scale_fac", { 1.0 - 0.008 * c / 100, 1.0 - 0.008 * c / 100 })
+        shader:send("feather_fac", 0.01)
+        shader:send("bloom_fac", (G.SETTINGS.GRAPHICS.bloom or 1) - 1)
+        shader:send("time", 400 + G.TIMERS.REAL)
+        -- Mobile-lineage CRT.fs omits noise_fac; check before sending so an
+        -- absent optional uniform cannot abort mid-pass with a canvas bound.
+        if shader.hasUniform and shader:hasUniform("noise_fac") then
+            shader:send("noise_fac", 0.001 * c / 100)
+        end
+        shader:send("crt_intensity", 0.16 * c / 100)
+        shader:send("glitch_intensity", 0)
+        shader:send("scanlines", h * 0.75)
+        shader:send("mouse_screen_pos", { w / 2, h / 2 })
+        shader:send("screen_scale", G.TILESCALE * G.TILESIZE)
+        shader:send("hovering", 1)
 
-    love.graphics.setCanvas(out)
-    love.graphics.clear(0, 0, 0, 1)
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.setShader(shader)
-    love.graphics.draw(canvas, 0, 0)
+        love.graphics.setCanvas(out)
+        love.graphics.clear(0, 0, 0, 1)
+        love.graphics.setColor(1, 1, 1, 1)
+        love.graphics.setShader(shader)
+        love.graphics.draw(canvas, 0, 0)
+    end)
     love.graphics.setShader()
     love.graphics.setCanvas(prev_canvas)
     love.graphics.pop()
+    if not ok then
+        DS.log("crt pass failed: " .. tostring(err))
+        return nil
+    end
     return out
 end
 
@@ -596,8 +606,23 @@ end
 --- Screen 2 sends taps in its own pixel space, so the rects we publish in the
 --- snapshot must be in that same space.
 function render.card_rects(w, h)
-    local r = render.active_region(w, h)
     local out = {}
+    if not G or not G.STAGES or G.STAGE ~= G.STAGES.RUN or G.OVERLAY_MENU then
+        return out
+    end
+    -- Only expose hand drag rects in states where the hand is actually drawn
+    -- and draggable on screen 2. Publishing rects during celestial/standard/
+    -- buffoon packs or shop transitions let stale hand rects intercept pack
+    -- taps as drags.
+    local can_drag = G.STATES ~= nil
+        and (G.STATE == G.STATES.SELECTING_HAND
+             or G.STATE == G.STATES.PLAY_TAROT
+             or sections.pack_uses_hand())
+    if not can_drag then
+        return out
+    end
+
+    local r = render.active_region(w, h)
     if not r or not G.hand or not G.hand.cards then
         return out
     end

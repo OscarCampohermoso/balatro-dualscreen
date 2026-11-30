@@ -29,6 +29,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -36,6 +37,7 @@ import android.view.View;
 import com.balatro.dualscreen.BalatroActivity;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 /**
  * The secondary display's content view.
@@ -89,7 +91,7 @@ public class CompanionProbeView extends View {
     // Vanilla lets you pick a card up and move it about for the fun of it.
     // A drag only begins once the finger passes DRAG_SLOP, so an ordinary tap
     // still selects rather than nudging the card.
-    private static final int DRAG_SLOP = 24;
+    private static final int DRAG_SLOP = 38;
     private int dragCard = -1;
     private float downX, downY;
     private boolean dragging;
@@ -258,7 +260,27 @@ public class CompanionProbeView extends View {
         Log.i(TAG, "probe view size " + w + "x" + h);
         layoutButtons(w, h);
         layoutCards(w, h);
+        updateGestureExclusions(w, h);
         invalidate();
+    }
+
+    /**
+     * Exclude the lower left/right bands from Android's edge-back gesture
+     * monitor so outer cards, Profile, and Language buttons on 4:3 panels are
+     * never stolen by system swipe-back. Kept within Android's 200 dp per-edge
+     * vertical allowance so the request is honoured rather than truncated.
+     */
+    private void updateGestureExclusions(int w, int h) {
+        if (Build.VERSION.SDK_INT < 29 || w <= 0 || h <= 0) {
+            return;
+        }
+        int bandH = Math.min(h, (int) (200 * getResources().getDisplayMetrics().density));
+        int top = Math.max(0, h - bandH);
+        int edgeW = (int) (48 * getResources().getDisplayMetrics().density);
+        setSystemGestureExclusionRects(Arrays.asList(
+                new Rect(0, top, Math.min(w, edgeW), h),
+                new Rect(Math.max(0, w - edgeW), top, w, h)
+        ));
     }
 
     private void layoutButtons(int w, int h) {
@@ -301,7 +323,8 @@ public class CompanionProbeView extends View {
             downX = e.getX();
             downY = e.getY();
             dragging = false;
-            dragCard = (frame != null) ? cardAt((int) downX, (int) downY) : -1;
+            dragCard = (frame != null && "RUN".equals(snapshot.displayMode))
+                    ? cardAt((int) downX, (int) downY) : -1;
             if (frame != null) {
                 // Hold-to-inspect. Sent as a COORDINATE, not a hand index:
                 // Lua resolves it against the screen-2 hash, so shop and

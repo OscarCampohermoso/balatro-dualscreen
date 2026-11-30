@@ -157,6 +157,56 @@ function bridge.set_leds(r, g, b)
     return ok and res and true or false
 end
 
+local leds_avail_cached = nil
+
+--- Does this device actually expose controllable stick LEDs? Cached once.
+function bridge.leds_available()
+    if leds_avail_cached ~= nil then
+        return leds_avail_cached
+    end
+    if not ds or not ds.leds_available then
+        leds_avail_cached = false
+        return false
+    end
+    local okc, res = pcall(ds.leds_available)
+    leds_avail_cached = (okc and res) and true or false
+    return leds_avail_cached
+end
+
+local vibrator_avail_cached = nil
+
+--- Does this handheld have a hardware vibrator? Cached once.
+function bridge.has_vibrator()
+    if vibrator_avail_cached ~= nil then
+        return vibrator_avail_cached
+    end
+    if not ds or not ds.has_vibrator then
+        vibrator_avail_cached = false
+        return false
+    end
+    local okc, res = pcall(ds.has_vibrator)
+    vibrator_avail_cached = (okc and res) and true or false
+    return vibrator_avail_cached
+end
+
+--- Fire a short one-shot haptic pulse (ms, amplitude 1..255).
+function bridge.vibrate(ms, amp)
+    if not ds or not ds.vibrate then
+        return false
+    end
+    local okv, res = pcall(ds.vibrate, ms, amp or -1)
+    return okv and res and true or false
+end
+
+--- Request the matching hardware Display.Mode refresh rate on both screens.
+function bridge.set_target_fps(hz)
+    if not ds or not ds.set_target_fps then
+        return false
+    end
+    local okf, res = pcall(ds.set_target_fps, hz)
+    return okf and res and true or false
+end
+
 --- Is a companion Presentation currently up? This is what DS.active tracks.
 function bridge.companion_showing()
     if not ds then

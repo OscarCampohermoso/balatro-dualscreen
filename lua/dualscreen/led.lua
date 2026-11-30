@@ -265,6 +265,10 @@ end
 --- Called once per drawn frame, after the game has rendered into G.CANVAS.
 --- Self-throttling; a tick that is not due costs one comparison.
 function led.reconcile()
+    local bridge = require("dualscreen.bridge")
+    if not bridge.leds_available() then
+        return
+    end
     local settings = require("dualscreen.settings")
     if not settings.rgb_leds() then
         -- Disabled: forget our state so re-enabling starts from the live

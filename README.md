@@ -4,9 +4,9 @@ Play [Balatro](https://www.playbalatro.com/) across **both screens** of a
 dual-screen Android handheld. Your hand, the Play/Sort/Discard buttons and the
 shop live on the lower touchscreen; the table, jokers and score stay on top.
 
-Built and tested on the **AYN Thor**. Nothing in the code is tied to that
-device — the second screen is found through Android's display API, not by model
-name — but that is the only hardware this has been tested on.
+Built and tested on the **AYN Thor** and **Retroid Pocket Duo**. Nothing in the
+code is tied to a specific model — the second screen and optional hardware
+features are discovered through capability checks, not by model name.
 
 > **This mod is free.** If you paid money for it, demand a refund.
 
@@ -30,8 +30,10 @@ name — but that is the only hardware this has been tested on.
   - hand score and consumables on the lower screen
   - a wider joker row that uses the space freed up top
   - the game's CRT effect applied to the lower screen as well
-  - RGB stick lighting that follows the on-screen colours (AYN Thor)
-  - a 60 FPS cap to save battery, or 120 if you prefer
+  - native handheld haptic feedback (vibration) on touch and card actions
+  - Retro / Nintendo Switch A-B button glyph swap
+  - RGB stick lighting that follows the on-screen colours (shown automatically on hardware with stick LEDs)
+  - a 60 FPS cap to save battery, or 120 FPS — synced with hardware `Display.Mode` refresh rates on both panels
 - **Controller and touch** both work throughout.
 - **Single-screen safe** — with the second screen switched off, or on a device
   that has only one, the game behaves exactly like vanilla.
@@ -49,15 +51,15 @@ name — but that is the only hardware this has been tested on.
 | Container | Works |
 | --- | --- |
 | `Balatro.exe` (Steam, Windows) | yes |
-| `Balatro.app` (Steam, macOS) — zipped | yes |
+| `Balatro.app` (Steam, macOS) — zipped or folder | yes |
+| `Balatro.app` (Mac App Store / Apple Silicon) — zipped or folder | yes |
 | `Balatro.love` | yes |
-| iOS / Mac App Store build | **no** |
 | Console builds | **no** |
 
-The mobile build depends on `love.platform`, a launcher module that ships with
-Apple's build of the game rather than with LÖVE itself, across 44 call sites.
-`love-android` has no such module, so the game cannot start. The app rejects
-that build explicitly rather than failing later in a confusing way.
+Mac App Store builds (`PROD_mobile`) are automatically normalised at assembly
+time with a clean-room `love.platform` compatibility shim so `love-android` can
+boot them without Apple's proprietary launcher module, while restoring desktop
+tap-to-highlight behaviour for Jokers, Tarots, Shop items, and Booster Packs.
 
 ## Install
 

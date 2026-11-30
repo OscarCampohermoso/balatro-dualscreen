@@ -40,6 +40,7 @@ local keyboard = require("dualscreen.keyboard")
 local menu     = require("dualscreen.menu")
 local led      = require("dualscreen.led")
 local hud      = require("dualscreen.hud")
+local haptics  = require("dualscreen.haptics")
 
 DS.settings = settings
 pcall(settings.install)
@@ -189,6 +190,43 @@ if CardArea and CardArea.draw then
     DS.log("wrapped CardArea:draw")
 end
 
+-- Touch highlight parity for consumables, jokers, shop items, and booster packs.
+--
+-- Mobile-lineage builds gate CardArea:can_highlight on `HID.controller or
+-- HID.touch` (cardarea.lua:114), allowing only 'hand' areas to highlight on
+-- touch because single-screen mobile expects drag-to-target instead of tap
+-- buttons. On dual-screen, screen 2 taps call Card:click() after
+-- DS.mark_touch_input(), which caused taps on Tarot/Planet consumables, shop
+-- cards, and booster-pack cards to be silently refused unless HID happened to
+-- be in mouse mode. Evaluating can_highlight with HID.touch temporarily cleared
+-- restores desktop tap-to-highlight (opening USE / SELL / BUY) on both screens.
+if CardArea and CardArea.can_highlight then
+    local orig_can_highlight = CardArea.can_highlight
+    function CardArea:can_highlight(card, ...)
+        local hid = G and G.CONTROLLER and G.CONTROLLER.HID
+        if hid and hid.touch and not hid.controller then
+            hid.touch = false
+            local ok, res = pcall(orig_can_highlight, self, card, ...)
+            hid.touch = true
+            if ok then return res end
+            return false
+        end
+        return orig_can_highlight(self, card, ...)
+    end
+    DS.log("wrapped CardArea:can_highlight")
+end
+
+-- Screen-1 single-tap parity on mobile-lineage builds, where Controller routes
+-- short touches to Card:single_tap() (restricted to G.hand) instead of
+-- Card:click(). Forwarding to Card:click() lets tapping a Joker or Tarot card
+-- on the top screen open its USE / SELL buttons while preserving drag-to-use.
+if Card and Card.single_tap then
+    function Card:single_tap(...)
+        return self:click(...)
+    end
+    DS.log("wrapped Card:single_tap")
+end
+
 -- The screen-2 render pass must not register anything for collision.
 --
 -- G.DRAW_HASH is the list Controller hit-tests the cursor against
@@ -297,6 +335,36 @@ function DS.hit_test(px, py, want_hover)
     local room_y = (G.ROOM and G.ROOM.T and G.ROOM.T.y) or 0
 
     local point = { x = 0, y = 0 }
+    -- Two-pass hit walk on clicks: check floating card action buttons
+    -- (use_button / buy_button / buy_and_use_button) first so a lifted card in
+    -- G.hand during an Arcana/Spectral pack can never occlude the pack card's
+    -- hanging USE button, regardless of section draw order.
+    if not want_hover then
+        for i = #DS.HASH2, 1, -1 do
+            local e = DS.HASH2[i]
+            local v = e.n
+            local box = v and v.UIBox
+            local pcard = box and box.parent
+            if pcard and pcard.ability and pcard.children
+               and (box == pcard.children.use_button
+                    or box == pcard.children.buy_button
+                    or box == pcard.children.buy_and_use_button)
+               and not v.REMOVED and v.config and v.config.button
+               and v.states and v.states.collide and v.states.collide.can then
+                local px2, py2 = tx, ty
+                local sc = e.s or 1
+                if sc ~= 1 and sc > 0 then
+                    px2 = (e.cx or 0) + (px2 - (e.cx or 0)) / sc
+                    py2 = (e.cy or 0) + (py2 - (e.cy or 0)) / sc
+                end
+                point.x = px2 - (e.dx or 0) + room_x
+                point.y = py2 - (e.dy or 0) + room_y
+                if v:collides_with_point(point) then
+                    return v
+                end
+            end
+        end
+    end
     for i = #DS.HASH2, 1, -1 do
         local e = DS.HASH2[i]
         local v = e.n
@@ -474,6 +542,7 @@ function DS.click_at(px, py)
 
         if actionable then
             DS.mark_touch_input()
+            pcall(haptics.tap)
             local ok, err = pcall(node.click, node)
             if not ok then
                 DS.log("click failed: " .. tostring(err))
@@ -579,6 +648,12 @@ if UIBox and UIBox.draw then
     local orig_uibox_draw = UIBox.draw
     function UIBox:draw(...)
         if hidden_from_screen1(self) then return end
+        -- Reset the per-frame draw guard on screen 2 so child UIBoxes
+        -- (use_button, buy_button, blind_select_opts) are never skipped if
+        -- touched earlier in the frame, and may be re-drawn in overlay passes.
+        if DS.rendering_screen2 and self.FRAME then
+            self.FRAME.DRAW = -1
+        end
         return orig_uibox_draw(self, ...)
     end
     DS.log("wrapped UIBox:draw")
@@ -654,6 +729,14 @@ function love.update(dt)
     -- vanilla's unbounded 500, which the menu was measured wasting at
     -- 142 fps once the frame path stopped throttling it.
     G.FPS_CAP = settings.fps60() and 60 or 120
+    if DS._last_fps_cap ~= G.FPS_CAP then
+        DS._last_fps_cap = G.FPS_CAP
+        pcall(bridge.set_target_fps, G.FPS_CAP)
+    end
+    if G then
+        G.F_SWAP_AB_PIPS = settings.retro_glyphs()
+    end
+    pcall(haptics.update)
 
     -- THE CONTROLLER PRESS ON A SCREEN-2 SECTION.
     --
@@ -822,6 +905,9 @@ function love.update(dt)
         DS.log("companion active: " .. tostring(DS.active))
         last_signature = nil
         DS.panel_w, DS.panel_h = 0, 0
+        if DS.companion_present and G and G.FPS_CAP then
+            pcall(bridge.set_target_fps, G.FPS_CAP)
+        end
 
         -- DS.active going false -- because the player double-tapped
         -- screen 2 away, or the companion vanished -- must put the hand back on

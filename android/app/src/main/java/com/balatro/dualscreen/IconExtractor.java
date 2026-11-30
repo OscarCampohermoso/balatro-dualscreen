@@ -118,7 +118,9 @@ final class IconExtractor {
         try (ZipInputStream in = new ZipInputStream(
                 new BufferedInputStream(new FileInputStream(zip)))) {
             for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
-                if (e.getName().endsWith("Contents/Resources/GameIcon.icns")) {
+                String n_ = e.getName();
+                if (n_.endsWith("Contents/Resources/GameIcon.icns")
+                        || n_.endsWith("Contents/Resources/OS X AppIcon.icns")) {
                     ByteArrayOutputStream bos = new ByteArrayOutputStream();
                     byte[] buf = new byte[64 * 1024];
                     for (int n; (n = in.read(buf)) > 0; ) {

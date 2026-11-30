@@ -30,8 +30,10 @@ import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.view.Display;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import com.balatro.dualscreen.BalatroActivity;
 import java.nio.ByteBuffer;
 /**
  * The window on the secondary display. Deliberately as thin as Banjo's - all
@@ -87,10 +89,24 @@ public class CompanionPresentation extends Presentation {
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
             window.setAttributes(lp);
+
+            // Hide any secondary navigation/status bars so a 4:3 panel gets
+            // every vertical pixel for cards and buttons.
+            window.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         }
 
         view = new CompanionProbeView(getContext());
         setContentView(view);
+    }
+
+    public void setTargetRefreshRate(int targetHz) {
+        BalatroActivity.applyWindowRefreshRate(getWindow(), getDisplay(), targetHz);
     }
 
     /** Push a one-line status string to the probe view. */

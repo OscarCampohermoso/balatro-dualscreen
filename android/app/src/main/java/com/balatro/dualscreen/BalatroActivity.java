@@ -23,7 +23,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.util.Log;
+import android.view.Display;
+import android.view.Window;
+import android.view.WindowManager;
 import androidx.annotation.Keep;
 import com.balatro.dualscreen.companion.CompanionDisplayManager;
 import com.balatro.dualscreen.companion.CompanionEventQueue;
@@ -251,8 +256,7 @@ public class BalatroActivity extends GameActivity {
 
     private static ThorLeds leds;
 
-    @Keep
-    public static void setLedsFromNative(final int r, final int g, final int b) {
+    private static ThorLeds ensureLeds() {
         ThorLeds l = leds;
         if (l == null) {
             synchronized (BalatroActivity.class) {
@@ -260,7 +264,122 @@ public class BalatroActivity extends GameActivity {
                 l = leds;
             }
         }
-        l.setColor(r, g, b);
+        return l;
+    }
+
+    @Keep
+    public static boolean areLedsAvailableFromNative() {
+        return ensureLeds().isAvailable();
+    }
+
+    @Keep
+    public static void setLedsFromNative(final int r, final int g, final int b) {
+        ensureLeds().setColor(r, g, b);
+    }
+
+    @Keep
+    public static boolean hasVibratorFromNative() {
+        final BalatroActivity self = instance;
+        if (self == null) {
+            return false;
+        }
+        try {
+            Vibrator v = (Vibrator) self.getSystemService(VIBRATOR_SERVICE);
+            return v != null && v.hasVibrator();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Keep
+    public static void vibrateFromNative(final int ms, final int amplitude) {
+        final BalatroActivity self = instance;
+        if (self == null || ms <= 0) {
+            return;
+        }
+        try {
+            Vibrator v = (Vibrator) self.getSystemService(VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) {
+                return;
+            }
+            int dur = Math.min(Math.max(ms, 1), 200);
+            int amp = (amplitude <= 0)
+                    ? VibrationEffect.DEFAULT_AMPLITUDE
+                    : Math.min(Math.max(amplitude, 1), 255);
+            v.vibrate(VibrationEffect.createOneShot(dur, amp));
+        } catch (Exception e) {
+            Log.w(TAG, "vibrate failed", e);
+        }
+    }
+
+    @Keep
+    public static void setTargetFpsFromNative(final int targetHz) {
+        final BalatroActivity self = instance;
+        if (self == null || targetHz <= 0) {
+            return;
+        }
+        UI.post(new Runnable() {
+            @Override public void run() {
+                applyWindowRefreshRate(self.getWindow(), targetHz);
+                if (self.companion != null) {
+                    self.companion.setTargetRefreshRate(targetHz);
+                }
+            }
+        });
+    }
+
+    public static void applyWindowRefreshRate(Window window, int targetHz) {
+        applyWindowRefreshRate(window, null, targetHz);
+    }
+
+    /** Pick the hardware Display.Mode matching current resolution closest to targetHz. */
+    public static void applyWindowRefreshRate(Window window, Display explicitDisplay, int targetHz) {
+        if (window == null || targetHz <= 0) {
+            return;
+        }
+        try {
+            Display d = explicitDisplay != null
+                    ? explicitDisplay
+                    : window.getDecorView().getDisplay();
+            if (d == null) {
+                return;
+            }
+            Display.Mode current = d.getMode();
+            Display.Mode[] modes = d.getSupportedModes();
+            if (current == null || modes == null || modes.length == 0) {
+                return;
+            }
+            Display.Mode best = null;
+            float bestDiff = Float.MAX_VALUE;
+            for (Display.Mode m : modes) {
+                if (m.getPhysicalWidth() == current.getPhysicalWidth()
+                        && m.getPhysicalHeight() == current.getPhysicalHeight()) {
+                    float diff = Math.abs(m.getRefreshRate() - targetHz);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        best = m;
+                    }
+                }
+            }
+            WindowManager.LayoutParams lp = window.getAttributes();
+            boolean changed = false;
+            if (best != null && lp.preferredDisplayModeId != best.getModeId()) {
+                lp.preferredDisplayModeId = best.getModeId();
+                changed = true;
+            }
+            if (Math.abs(lp.preferredRefreshRate - targetHz) > 0.5f) {
+                lp.preferredRefreshRate = (float) targetHz;
+                changed = true;
+            }
+            if (changed) {
+                window.setAttributes(lp);
+                Log.i(TAG, "display " + d.getDisplayId() + " targetHz=" + targetHz
+                        + (best != null ? " modeId=" + best.getModeId()
+                        + " (" + best.getRefreshRate() + "Hz)" : ""));
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "applyWindowRefreshRate failed", e);
+        }
     }
 
     @Keep

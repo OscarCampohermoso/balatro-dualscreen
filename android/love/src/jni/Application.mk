@@ -2,10 +2,10 @@
 # See CPLUSPLUS-SUPPORT.html in the NDK documentation for more information
 # APP_STL := stlport_static 
 APP_STL := c++_shared
-APP_ABI := armeabi-v7a
-APP_CPPFLAGS := -frtti
+APP_ABI := arm64-v8a
+APP_CPPFLAGS := -frtti -Wno-register
 APP_LDFLAGS := -llog -landroid -lz -fuse-ld=lld
-APP_PLATFORM := 10
+APP_PLATFORM := android-26
 NDK_TOOLCHAIN_VERSION := clang
 
 # Fix for building on Windows

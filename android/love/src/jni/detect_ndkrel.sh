@@ -6,7 +6,7 @@ if [ $# -ne 2 ]; then
     exit 1
 fi
 
-ndkVersion=$(grep -Po 'Pkg.Revision = (\d+)' "$1" | grep -Po '\d+')
+ndkVersion=$(sed -n 's/.*Pkg\.Revision = \([0-9][0-9]*\).*/\1/p' "$1" | head -n 1)
 
 if [ "$ndkVersion" -ge "$2" ]; then
     echo "yes"

@@ -197,6 +197,14 @@ public class CompanionDisplayManager implements DisplayManager.DisplayListener {
      * hand back to screen 1.
      */
     private boolean userHidden;
+    private int targetRefreshHz = 60;
+
+    public void setTargetRefreshRate(int hz) {
+        targetRefreshHz = hz;
+        if (presentation != null) {
+            presentation.setTargetRefreshRate(hz);
+        }
+    }
 
     /**
      * True when a Presentation is up AND the player has not hidden it. This is
@@ -360,6 +368,7 @@ public class CompanionDisplayManager implements DisplayManager.DisplayListener {
             // lifecycle event does not sit blank until the next hand mutation.
             presentation.updateSnapshot(latest);
             presentation.setHidden(userHidden);
+            presentation.setTargetRefreshRate(targetRefreshHz);
             Log.i(TAG, "companion shown on display "
                     + display.getDisplayId() + " / " + display.getName());
         } catch (WindowManager.InvalidDisplayException e) {

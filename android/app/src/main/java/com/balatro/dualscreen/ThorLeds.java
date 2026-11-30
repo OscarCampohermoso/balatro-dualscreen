@@ -60,13 +60,19 @@ final class ThorLeds {
 
     ThorLeds() {
         IBinder b = null;
-        try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            b = (IBinder) sm.getDeclaredMethod("getService", String.class)
-                    .invoke(null, "PServerBinder");
-        } catch (Exception e) {
-            // Not this hardware, or a firmware that removed the service.
-            // The feature quietly does not exist here.
+        // Check that the sysfs LED nodes actually exist before probing the
+        // vendor binder service; avoids unnecessary SELinux audit denials on
+        // devices without stick LEDs.
+        if (new java.io.File(NODE_LEFT).exists()
+                || new java.io.File(NODE_RIGHT).exists()) {
+            try {
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                b = (IBinder) sm.getDeclaredMethod("getService", String.class)
+                        .invoke(null, "PServerBinder");
+            } catch (Exception e) {
+                // Not this hardware, or a firmware that removed the service.
+                // The feature quietly does not exist here.
+            }
         }
         binder = b;
         Log.i(TAG, "leds: service " + (binder != null ? "available" : "absent"));

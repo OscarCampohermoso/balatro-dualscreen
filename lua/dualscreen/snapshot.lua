@@ -203,8 +203,15 @@ function snapshot.signature(snap)
         tostring(#snap.cards),
     }
     for _, c in ipairs(snap.cards) do
+        -- card.T (unlike VT) has no ambient sway; bucketed by 16 px so region
+        -- switches (e.g. entering an Arcana pack) refresh Java's drag rects
+        -- once cards settle, without per-frame chatter during transitions.
+        local bx = math.floor((c.x or 0) / 16)
+        local by = math.floor((c.y or 0) / 16)
+        local bw = (c.w and c.w > 0) and 1 or 0
         parts[#parts + 1] = c.rank .. c.suit .. c.edition .. c.seal
                             .. (c.highlighted and "*" or ".")
+                            .. "@" .. bx .. "," .. by .. "," .. bw
     end
     return table.concat(parts, "/")
 end

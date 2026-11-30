@@ -83,6 +83,21 @@ handlers.DRAG_CARD = function(arg)
     -- slot, which is exactly the glitching seen: the drag jumps between cards.
     local card = dragging
     if not card then
+        -- Verify via live hit-test that nothing above the hand (such as a
+        -- booster-pack Tarot card or its USE button) owns this point.
+        local top = DS.hit_test and DS.hit_test(px, py)
+        local walk, guard = top, 0
+        while walk and guard < 12 do
+            guard = guard + 1
+            if walk.config and walk.config.button then
+                return false
+            end
+            if walk.ability and walk.area ~= G.hand then
+                return false
+            end
+            walk = walk.parent
+        end
+
         card = G.hand.cards[idx + 1]
         if not card then return false end
         dragging = card

@@ -182,20 +182,54 @@ public final class GameAssembler {
                 | ((b[off + 2] & 0xFFL) << 16) | ((b[off + 3] & 0xFFL) << 24);
     }
 
-    /** Pull Contents/Resources/Balatro.love out of a zipped .app, or null. */
+    /**
+     * Pull Contents/Resources/Balatro.love (Steam macOS) or repack loose
+     * Contents/Resources/game/* (Mac App Store) out of a zipped .app, or null.
+     */
     private static File extractNestedLove(Context ctx, File zip)
             throws IOException {
+        String loosePrefix = null;
         try (ZipInputStream in = new ZipInputStream(
                 new BufferedInputStream(new FileInputStream(zip)))) {
             for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
-                if (e.getName().endsWith("Contents/Resources/Balatro.love")) {
+                String name = e.getName();
+                if (name.startsWith("__MACOSX/")) {
+                    continue;
+                }
+                if (name.endsWith("Contents/Resources/Balatro.love")) {
                     File out = new File(ctx.getCacheDir(), "balatro-inner.love");
                     try (FileOutputStream os = new FileOutputStream(out)) {
                         pipe(in, os);
                     }
                     return out;
                 }
+                if (name.endsWith("Contents/Resources/game/main.lua")) {
+                    loosePrefix = name.substring(0, name.length() - "main.lua".length());
+                }
             }
+        }
+        if (loosePrefix != null) {
+            File out = new File(ctx.getCacheDir(), "balatro-inner.love");
+            try (ZipInputStream in = new ZipInputStream(
+                    new BufferedInputStream(new FileInputStream(zip)));
+                 ZipOutputStream zout = new ZipOutputStream(
+                         new BufferedOutputStream(new FileOutputStream(out)))) {
+                for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
+                    if (e.isDirectory()) continue;
+                    String name = e.getName();
+                    if (name.startsWith("__MACOSX/") || !name.startsWith(loosePrefix)) {
+                        continue;
+                    }
+                    String rel = name.substring(loosePrefix.length());
+                    if (rel.isEmpty() || rel.endsWith(".DS_Store") || rel.contains("/._")) {
+                        continue;
+                    }
+                    zout.putNextEntry(new ZipEntry(rel));
+                    pipe(in, zout);
+                    zout.closeEntry();
+                }
+            }
+            return out;
         }
         return null;
     }
@@ -267,6 +301,9 @@ public final class GameAssembler {
         int done = 0;
         boolean injected = false;
 
+        boolean isMobileLineage = "PROD_mobile".equals(info.versionBuild);
+        boolean hasLovePlatformEntry = false;
+
         try (ZipInputStream in = openGameZip(info);
              ZipOutputStream out = new ZipOutputStream(
                      new BufferedOutputStream(
@@ -276,20 +313,41 @@ public final class GameAssembler {
                 if (e.isDirectory()) {
                     continue;
                 }
-                out.putNextEntry(new ZipEntry(e.getName()));
-                if (e.getName().equals("main.lua")) {
-                    byte[] body = readAll(in);
-                    out.write(body);
-                    String tailText = new String(
-                            body, Math.max(0, body.length - 1),
-                            body.length > 0 ? Math.min(1, body.length) : 0,
-                            StandardCharsets.UTF_8);
-                    if (!tailText.equals("\n")) {
-                        out.write('\n');
+                String entryName = e.getName();
+                if (isMobileLineage && entryName.startsWith("resources/videos/")
+                        && entryName.contains("_Landscape")) {
+                    done++;
+                    continue;
+                }
+                if (entryName.equals("love/platform.lua")) {
+                    hasLovePlatformEntry = true;
+                }
+                out.putNextEntry(new ZipEntry(entryName));
+                if (entryName.equals("main.lua")) {
+                    String txt = new String(readAll(in), StandardCharsets.UTF_8);
+                    if (isMobileLineage && !txt.contains("require \"love.platform\"")) {
+                        txt = "require \"love.platform\"\n" + txt;
                     }
-                    out.write(INJECT_LINE.getBytes(StandardCharsets.UTF_8));
-                    out.write('\n');
+                    if (!txt.endsWith("\n")) {
+                        txt += "\n";
+                    }
+                    txt += INJECT_LINE + "\n";
+                    out.write(txt.getBytes(StandardCharsets.UTF_8));
                     injected = true;
+                } else if (entryName.equals("conf.lua")) {
+                    String txt = new String(readAll(in), StandardCharsets.UTF_8);
+                    if (!txt.contains("externalstorage")) {
+                        txt = txt.replace("t.title = 'Balatro'",
+                                "t.title = 'Balatro'\n\tt.externalstorage = true");
+                    }
+                    out.write(txt.getBytes(StandardCharsets.UTF_8));
+                } else if (isMobileLineage && entryName.equals("globals.lua")) {
+                    String txt = new String(readAll(in), StandardCharsets.UTF_8);
+                    txt = txt.replace("self.F_MOBILE = true", "self.F_MOBILE = nil");
+                    txt = txt.replace("self.F_QUIT_BUTTON = false", "self.F_QUIT_BUTTON = true");
+                    txt = txt.replace("self.F_SOUND_THREAD = false", "self.F_SOUND_THREAD = true");
+                    txt = txt.replace("self.F_VIDEO_SETTINGS = false", "self.F_VIDEO_SETTINGS = true");
+                    out.write(txt.getBytes(StandardCharsets.UTF_8));
                 } else {
                     pipe(in, out);
                 }
@@ -312,6 +370,13 @@ public final class GameAssembler {
             for (String name : overlay) {
                 out.putNextEntry(new ZipEntry("dualscreen/" + name));
                 try (InputStream as = ctx.getAssets().open("dualscreen/" + name)) {
+                    pipe(as, out);
+                }
+                out.closeEntry();
+            }
+            if (isMobileLineage && !hasLovePlatformEntry) {
+                out.putNextEntry(new ZipEntry("love/platform.lua"));
+                try (InputStream as = ctx.getAssets().open("dualscreen/platform_shim.lua")) {
                     pipe(as, out);
                 }
                 out.closeEntry();

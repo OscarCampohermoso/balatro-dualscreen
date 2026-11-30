@@ -1313,6 +1313,7 @@ sections.list = {
         -- alone left them appearing on the top screen.
         owns = function(obj)
             return obj == G.consumeables
+                or card_in(obj, G.consumeables)
                 or popup_of(obj, G.consumeables)
         end,
 
@@ -1355,6 +1356,20 @@ sections.list = {
             local dx, dy, ax, ay = cons_panel_offset()
             if not dx then return end
             ctx.draw_offset(c, dx, dy, CONS_SCALE, ax, ay)
+            -- CardArea:draw skips the controller's focused/dragged target so it
+            -- can be rendered last; draw it here with the same panel offset so
+            -- focusing a consumable never makes it vanish from screen 2.
+            local C = G.CONTROLLER
+            if C then
+                local f = C.focused and C.focused.target
+                local d = C.dragging and C.dragging.target
+                if f and card_in(f, c) then
+                    ctx.draw_offset(f, dx, dy, CONS_SCALE, ax, ay)
+                end
+                if d and d ~= f and card_in(d, c) then
+                    ctx.draw_offset(d, dx, dy, CONS_SCALE, ax, ay)
+                end
+            end
         end,
 
         -- Tooltips last, above everything, riding the same offset as the

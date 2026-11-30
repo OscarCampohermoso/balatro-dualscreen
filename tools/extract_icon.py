@@ -204,12 +204,12 @@ def extract_icon(container):
     the rest of the build takes: a Balatro.app directory or a Balatro.exe."""
     try:
         if os.path.isdir(container):
-            icns = os.path.join(container, "Contents", "Resources",
-                                "GameIcon.icns")
-            if not os.path.exists(icns):
-                _log("GameIcon.icns not found in the .app")
-                return None
-            return _icon_from_icns(icns)
+            for name in ("GameIcon.icns", "OS X AppIcon.icns"):
+                icns = os.path.join(container, "Contents", "Resources", name)
+                if os.path.exists(icns):
+                    return _icon_from_icns(icns)
+            _log("GameIcon.icns / OS X AppIcon.icns not found in the .app")
+            return None
         return _icon_from_exe(container)
     except Exception as e:  # noqa: BLE001 -- the icon must never kill a build
         _log("extraction failed: %s" % e)

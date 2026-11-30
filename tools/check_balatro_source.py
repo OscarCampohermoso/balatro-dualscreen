@@ -130,17 +130,10 @@ def validate(path):
     has_resources = has_path(handle, "resources/")
     has_localization = has_path(handle, "localization/")
 
-    # Wrong lineage: no amount of re-extracting will help.
+    # Mobile-lineage macOS App Store copies are supported via the clean-room
+    # dualscreen/platform_shim.lua compatibility layer injected at build time.
     wrong_build = []
-    if build in BAD_BUILDS:
-        wrong_build.append("Build '%s' is %s." % (build, BAD_BUILDS[build]))
-    if platform_hits:
-        wrong_build.append(
-            "Uses love.platform (%d sites) - a LocalThunk launcher module that is "
-            "not part of LOVE. Will not run on love-android." % platform_hits
-        )
-    if mobile_files:
-        wrong_build.append("Contains mobile-only files: %s" % ", ".join(mobile_files))
+    mobile_lineage = (build in BAD_BUILDS) or (platform_hits > 0) or bool(mobile_files)
 
     # Right lineage, missing pieces.
     incomplete = []
@@ -156,6 +149,7 @@ def validate(path):
         "build": build,
         "lua_files": len(lua),
         "platform_hits": platform_hits,
+        "mobile_lineage": mobile_lineage,
         "has_resources": has_resources,
         "has_localization": has_localization,
         "wrong_build": wrong_build,

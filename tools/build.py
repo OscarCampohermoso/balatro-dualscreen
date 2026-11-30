@@ -108,7 +108,7 @@ def do_extract(balatro):
     return count
 
 
-def do_inject():
+def do_inject(info=None):
     step(3, 6, "Injecting the overlay")
 
     if not os.path.isdir(OVERLAY_SRC):
@@ -130,6 +130,46 @@ def do_inject():
     copied = sum(len(f) for _, _, f in os.walk(dest))
     print("       lua/dualscreen/ -> dualscreen/  (%d files)" % copied)
 
+    is_mobile = bool(info and info.get("mobile_lineage"))
+    if is_mobile:
+        # Install love/platform.lua shim for main + worker threads
+        love_dir = os.path.join(GAME_SRC, "love")
+        os.makedirs(love_dir, exist_ok=True)
+        shutil.copyfile(
+            os.path.join(OVERLAY_SRC, "platform_shim.lua"),
+            os.path.join(love_dir, "platform.lua"),
+        )
+        # Drop unused splash videos to halve package size
+        vid_dir = os.path.join(GAME_SRC, "resources", "videos")
+        if os.path.isdir(vid_dir):
+            for vf in os.listdir(vid_dir):
+                if "_Landscape" in vf:
+                    os.remove(os.path.join(vid_dir, vf))
+        # Normalize Android feature flags in globals.lua to desktop parity
+        globals_lua = os.path.join(GAME_SRC, "globals.lua")
+        if os.path.isfile(globals_lua):
+            with open(globals_lua, encoding="utf8", errors="surrogateescape") as gf:
+                gtxt = gf.read()
+            gtxt = gtxt.replace("self.F_MOBILE = true", "self.F_MOBILE = nil")
+            gtxt = gtxt.replace("self.F_QUIT_BUTTON = false", "self.F_QUIT_BUTTON = true")
+            gtxt = gtxt.replace("self.F_SOUND_THREAD = false", "self.F_SOUND_THREAD = true")
+            gtxt = gtxt.replace("self.F_VIDEO_SETTINGS = false", "self.F_VIDEO_SETTINGS = true")
+            with open(globals_lua, "w", encoding="utf8", errors="surrogateescape") as gf:
+                gf.write(gtxt)
+        print("       applied PROD_mobile -> love-android shim + desktop flags")
+
+    conf_lua = os.path.join(GAME_SRC, "conf.lua")
+    if os.path.isfile(conf_lua):
+        with open(conf_lua, encoding="utf8", errors="surrogateescape") as cf:
+            ctxt = cf.read()
+        if "externalstorage" not in ctxt:
+            ctxt = ctxt.replace(
+                "t.title = 'Balatro'",
+                "t.title = 'Balatro'\n\tt.externalstorage = true",
+            )
+            with open(conf_lua, "w", encoding="utf8", errors="surrogateescape") as cf:
+                cf.write(ctxt)
+
     main_lua = os.path.join(GAME_SRC, "main.lua")
     with open(main_lua, encoding="utf8", errors="surrogateescape") as f:
         body = f.read()
@@ -141,6 +181,9 @@ def do_inject():
             "ERROR: main.lua already contains the inject line. The extracted\n"
             "tree is not clean; delete build/game-src/ and retry."
         )
+
+    if is_mobile and 'require "love.platform"' not in body:
+        body = 'require "love.platform"\n' + body
 
     if not body.endswith("\n"):
         body += "\n"
@@ -275,6 +318,48 @@ def do_icon(balatro):
           % (len(png) // 1024, os.path.relpath(ICON_RES, ROOT)))
 
 
+def ensure_luajit(sdk_root):
+    lj_dir = os.path.join(ANDROID_DIR, "love", "src", "jni", "LuaJIT-2.1")
+    out_a = os.path.join(lj_dir, "android", "arm64-v8a", "libluajit.a")
+    if os.path.isfile(out_a):
+        return
+    ndk_base = os.path.join(sdk_root, "ndk")
+    if not os.path.isdir(ndk_base):
+        return
+    ndks = sorted(os.listdir(ndk_base))
+    if not ndks:
+        return
+    prebuilt = os.path.join(ndk_base, ndks[-1], "toolchains", "llvm", "prebuilt")
+    hosts = sorted(os.listdir(prebuilt)) if os.path.isdir(prebuilt) else []
+    if not hosts:
+        return
+    ndk_bin = os.path.join(prebuilt, hosts[0], "bin")
+    print("       building arm64-v8a libluajit.a (gitignored by *.a)...")
+    env = os.environ.copy()
+    env.setdefault("MACOSX_DEPLOYMENT_TARGET", "14.0")
+    env["PATH"] = env.get("PATH", "") + os.pathsep + ndk_bin
+    subprocess.run(["make", "clean"], cwd=lj_dir, env=env, check=True)
+    subprocess.run([
+        "make",
+        "HOST_CC=/usr/bin/clang" if os.path.isfile("/usr/bin/clang") else "HOST_CC=cc",
+        "CC=clang",
+        "CROSS=" + os.path.join(ndk_bin, "aarch64-linux-android-"),
+        "STATIC_CC=" + os.path.join(ndk_bin, "aarch64-linux-android21-clang") + " -fPIC",
+        "DYNAMIC_CC=" + os.path.join(ndk_bin, "aarch64-linux-android21-clang") + " -fPIC",
+        "TARGET_AR=" + os.path.join(ndk_bin, "llvm-ar") + " rcus",
+        "TARGET_SYS=Linux",
+        "TARGET_LD=" + os.path.join(ndk_bin, "aarch64-linux-android21-clang"),
+        "TARGET_LDFLAGS=-fuse-ld=lld",
+        "TARGET_STRIP=" + os.path.join(ndk_bin, "llvm-strip"),
+        "TARGET_SONAME=libluajit.so",
+        "GIT_RELVER=cp ../.relver luajit_relver.txt",
+        "amalg", "-j4",
+    ], cwd=lj_dir, env=env, check=True)
+    os.makedirs(os.path.dirname(out_a), exist_ok=True)
+    shutil.copyfile(os.path.join(lj_dir, "src", "libluajit.a"), out_a)
+    subprocess.run(["make", "clean"], cwd=lj_dir, env=env, check=True)
+
+
 def do_gradle(output):
     step(6, 6, "Building the APK (Gradle)")
     gradlew = os.path.join(ANDROID_DIR, "gradlew")
@@ -284,12 +369,14 @@ def do_gradle(output):
         )
 
     env = os.environ.copy()
-    if not env.get("ANDROID_HOME") and not env.get("ANDROID_SDK_ROOT"):
+    sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
+    if not sdk:
         raise SystemExit(
             "ERROR: ANDROID_HOME is not set.\n"
             "Source your Android environment first - see docs/android-build.md:\n"
             "    source ~/.config/android-build-env.sh"
         )
+    ensure_luajit(sdk)
 
     proc = subprocess.run(
         [gradlew, GRADLE_TASK, "--console=plain"],
@@ -344,9 +431,9 @@ def main():
     if not args.balatro:
         p.error("--balatro is required (or use --release)")
 
-    do_validate(args.balatro)
+    info = do_validate(args.balatro)
     do_extract(args.balatro)
-    do_inject()
+    do_inject(info)
     do_package()
 
     if args.no_apk:

@@ -428,11 +428,98 @@ static int l_set_leds(lua_State *L) {
     return 1;
 }
 
+static int l_leds_available(lua_State *L) {
+    ds_ctx c;
+    if (!ds_ctx_acquire(&c)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    int avail = 0;
+    jmethodID mid = (*c.env)->GetStaticMethodID(
+            c.env, c.clazz, "areLedsAvailableFromNative", "()Z");
+    if (mid == NULL) {
+        (*c.env)->ExceptionClear(c.env);
+    } else {
+        avail = (*c.env)->CallStaticBooleanMethod(c.env, c.clazz, mid) ? 1 : 0;
+    }
+    ds_ctx_release(&c);
+    lua_pushboolean(L, avail);
+    return 1;
+}
+
+static int l_has_vibrator(lua_State *L) {
+    ds_ctx c;
+    if (!ds_ctx_acquire(&c)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    int avail = 0;
+    jmethodID mid = (*c.env)->GetStaticMethodID(
+            c.env, c.clazz, "hasVibratorFromNative", "()Z");
+    if (mid == NULL) {
+        (*c.env)->ExceptionClear(c.env);
+    } else {
+        avail = (*c.env)->CallStaticBooleanMethod(c.env, c.clazz, mid) ? 1 : 0;
+    }
+    ds_ctx_release(&c);
+    lua_pushboolean(L, avail);
+    return 1;
+}
+
+static int l_vibrate(lua_State *L) {
+    int ms = (int) luaL_checkinteger(L, 1);
+    int amp = (int) luaL_optinteger(L, 2, -1);
+
+    ds_ctx c;
+    if (!ds_ctx_acquire(&c)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    int ok = 0;
+    jmethodID mid = (*c.env)->GetStaticMethodID(
+            c.env, c.clazz, "vibrateFromNative", "(II)V");
+    if (mid == NULL) {
+        (*c.env)->ExceptionClear(c.env);
+    } else {
+        (*c.env)->CallStaticVoidMethod(c.env, c.clazz, mid, ms, amp);
+        ok = 1;
+    }
+    ds_ctx_release(&c);
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+static int l_set_target_fps(lua_State *L) {
+    int hz = (int) luaL_checkinteger(L, 1);
+
+    ds_ctx c;
+    if (!ds_ctx_acquire(&c)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    int ok = 0;
+    jmethodID mid = (*c.env)->GetStaticMethodID(
+            c.env, c.clazz, "setTargetFpsFromNative", "(I)V");
+    if (mid == NULL) {
+        (*c.env)->ExceptionClear(c.env);
+    } else {
+        (*c.env)->CallStaticVoidMethod(c.env, c.clazz, mid, hz);
+        ok = 1;
+    }
+    ds_ctx_release(&c);
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
 static const luaL_Reg dsbridge_lib[] = {
     { "panel_size", l_panel_size },
     { "push_pixels", l_push_pixels },
     { "push_pixels2", l_push_pixels2 },
     { "set_leds", l_set_leds },
+    { "leds_available", l_leds_available },
+    { "has_vibrator", l_has_vibrator },
+    { "vibrate", l_vibrate },
+    { "set_target_fps", l_set_target_fps },
     { "push",      l_push },
     { "poll",      l_poll },
     { "available", l_available },

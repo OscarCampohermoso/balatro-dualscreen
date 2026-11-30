@@ -46,6 +46,12 @@ function settings.enabled()
     if G.SETTINGS.dualscreen_fps60 == nil then
         G.SETTINGS.dualscreen_fps60 = true
     end
+    if G.SETTINGS.dualscreen_haptics == nil then
+        G.SETTINGS.dualscreen_haptics = true
+    end
+    if G.SETTINGS.dualscreen_retro_glyphs == nil then
+        G.SETTINGS.dualscreen_retro_glyphs = false
+    end
     return G.SETTINGS.dualscreen_enabled and true or false
 end
 
@@ -87,6 +93,14 @@ end
 --- the feature is useful either way.
 function settings.rgb_leds()
     return G.SETTINGS and G.SETTINGS.dualscreen_rgb_leds and true or false
+end
+
+function settings.haptics()
+    return not (G.SETTINGS and G.SETTINGS.dualscreen_haptics == false)
+end
+
+function settings.retro_glyphs()
+    return G.SETTINGS and G.SETTINGS.dualscreen_retro_glyphs and true or false
 end
 
 --- Called by the toggle. Persists immediately so the choice survives a crash
@@ -298,13 +312,29 @@ function settings.install()
                     callback = settings.on_change,
                 })
             end
-            -- Independent of the master toggle: the LEDs are hardware on the
-            -- device itself, not a second-screen feature. Visible always,
-            -- never stashed.
+            -- Capability-gated hardware toggles: only show stick LEDs or
+            -- haptics when the underlying hardware is actually present.
+            local bridge = require("dualscreen.bridge")
+            if bridge.leds_available() then
+                nodes[#nodes + 1] = create_toggle({
+                    label = "AYN Thor: Enable RGB effects.",
+                    ref_table = G.SETTINGS,
+                    ref_value = "dualscreen_rgb_leds",
+                    callback = settings.on_change,
+                })
+            end
+            if bridge.has_vibrator() then
+                nodes[#nodes + 1] = create_toggle({
+                    label = "Haptic feedback (vibration)",
+                    ref_table = G.SETTINGS,
+                    ref_value = "dualscreen_haptics",
+                    callback = settings.on_change,
+                })
+            end
             nodes[#nodes + 1] = create_toggle({
-                label = "AYN Thor: Enable RGB effects.",
+                label = "Retro / Switch A-B button glyphs",
                 ref_table = G.SETTINGS,
-                ref_value = "dualscreen_rgb_leds",
+                ref_value = "dualscreen_retro_glyphs",
                 callback = settings.on_change,
             })
             nodes[#nodes + 1] = create_toggle({
