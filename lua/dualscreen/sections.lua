@@ -88,14 +88,14 @@ local BLIND_PAD_SIDE   = 0.8
 -- row rode high with dead space beneath; 3.4 drops the whole composition to sit
 -- as it does on screen 1, without changing its size (the fit stays
 -- width-limited, so the scale is unaffected).
-local PACK_CARD_PAD_TOP  = 3.4
+local PACK_CARD_PAD_TOP  = 3.8
 -- Generous, and deliberately so: the "Choose 1" row is wider than the cards
 -- and the whole composition is scaled to fit the region's WIDTH, so this is
 -- the dial that sets how large the pack UI renders. At 0.8 the row came out
 -- oversized; this brings it back toward its original size without shrinking
 -- the cards much, since they were the thing that needed enlarging.
 local PACK_CARD_PAD_SIDE = 1.8
-local PACK_BAR_BELOW     = 1.6
+local PACK_BAR_BELOW     = 2.05
 -- Lift applied to the PACK CARDS ALONE, in tiles.
 --
 -- The cards and the "Choose 1" / Skip row are one UIBox, so region framing can
@@ -110,9 +110,9 @@ local PACK_BAR_BELOW     = 1.6
 -- not a draw-time translate, so hit-testing follows it for free -- the same
 -- reasoning as moving the discard pile rather than chasing the card.
 --
--- 0.9 tiles is ~103 px on this panel, which was the measured distance from the
--- cards' centre to the centre of the screen.
-local PACK_CARD_LIFT     = 0.9
+-- Kept conservative so wider 4:3 panels retain headroom above lifted cards
+-- while PACK_BAR_BELOW (2.05 tiles) covers the full "Choose N" / Skip banner.
+local PACK_CARD_LIFT     = 0.8
 
 -- The pack region's width is a CONSTANT, fixing the UI scale for every pack:
 -- the cards and the "Choose N" / Skip row share one UIBox, so a region fitted
@@ -604,6 +604,109 @@ local function draw_card_furniture(ctx, area, sc, scx, scy)
     end
 end
 
+--- Keep a card's tooltip ON the panel.
+---
+--- Vanilla chooses above/below from the card's ROOM position
+--- (Card:align_h_popup, card.lua:4278) -- correct for screen 1, where the
+--- whole room is visible. Screen 2 frames a tighter region, so a tooltip
+--- that fits on screen 1 can run off the panel: a Gold/Steel card in a
+--- Standard pack opened its description above the card and lost its title
+--- off the top edge.
+---
+--- Two steps:
+---   1. FLIP. If the popup is taller than the space on its side of the card
+---      and the other side has more room, switch 'tm' <-> 'bm'. Decided from
+---      the CARD's panel position, not the popup's, so it cannot oscillate.
+---      This is a real alignment change (one frame to take effect), and only
+---      ever made on popups drawn on screen 2.
+---   2. CLAMP. Whatever still overflows is shifted back inside the panel at
+---      draw time. Tooltips do not take input, so a draw-only shift is safe.
+---
+--- Returns the clamp shift in room tiles for ctx.draw_offset.
+local POPUP_MARGIN_PX = 8
+
+--- Visible tile-space bounds (x, y, w, h) of a popup UIBox, including any
+--- secondary info boxes arranged alongside `mid = true` inside UIRoot.
+local function popup_bounds(p)
+    local t = (p.UIRoot and p.UIRoot.T) or p.T
+    local x0, y0 = t.x, t.y
+    local x1, y1 = t.x + t.w, t.y + t.h
+    local kids = p.UIRoot and p.UIRoot.children
+    if kids then
+        for _, ch in pairs(kids) do
+            local ct = type(ch) == "table" and ch.T or nil
+            if ct and (ct.w or 0) > 0 and (ct.h or 0) > 0 then
+                if ct.x < x0 then x0 = ct.x end
+                if ct.y < y0 then y0 = ct.y end
+                if ct.x + ct.w > x1 then x1 = ct.x + ct.w end
+                if ct.y + ct.h > y1 then y1 = ct.y + ct.h end
+            end
+        end
+    end
+    return x0, y0, x1 - x0, y1 - y0
+end
+
+local function fit_popup(ctx, card, p, sc, scx, scy)
+    if not p or p.REMOVED or not p.T or not ctx.to_panel or not ctx.S_px then
+        return 0, 0
+    end
+    local s = sc or 1
+    local function sx(x) if s ~= 1 then return scx + (x - scx) * s end return x end
+    local function sy(y) if s ~= 1 then return scy + (y - scy) * s end return y end
+    local ppt = ctx.S_px * s
+    local m = POPUP_MARGIN_PX
+    local bx, by, bw, bh = popup_bounds(p)
+
+    local a = p.alignment
+    if card and card.T and card.T.y and card.T.h
+       and a and (a.type == "tm" or a.type == "bm") then
+        local _, ct = ctx.to_panel(0, sy(card.T.y))
+        local _, cb = ctx.to_panel(0, sy(card.T.y + card.T.h))
+        local need  = bh * ppt + m
+        local above = ct
+        local below = ctx.h - cb
+        local focused = card.children and card.children.focused_ui
+        if a.type == "tm" and need > above and below > above then
+            a.type = "bm"
+            if a.offset then a.offset.y = focused and 0.12 or 0.1 end
+        elseif a.type == "bm" and need > below and above > below then
+            a.type = "tm"
+            if a.offset then
+                a.offset.y = focused and ((card.area == G.hand) and -0.08 or -0.15)
+                             or -0.13
+            end
+        end
+    end
+
+    local x0, y0 = ctx.to_panel(sx(bx), sy(by))
+    local x1, y1 = ctx.to_panel(sx(bx + bw), sy(by + bh))
+    local dxp, dyp = 0, 0
+    if (y1 - y0) + 2 * m >= ctx.h or y0 < m then
+        dyp = m - y0                       -- too tall, or off the top: pin top
+    elseif y1 > ctx.h - m then
+        dyp = (ctx.h - m) - y1
+    end
+    if (x1 - x0) + 2 * m >= ctx.w or x0 < m then
+        dxp = m - x0
+    elseif x1 > ctx.w - m then
+        dxp = (ctx.w - m) - x1
+    end
+    return dxp / ctx.S_px, dyp / ctx.S_px
+end
+
+local function put_popup(ctx, card, p, sc, scx, scy)
+    if not p then return end
+    local dx, dy = fit_popup(ctx, card, p, sc, scx, scy)
+    local scaled = sc and sc ~= 1
+    if dx == 0 and dy == 0 then
+        if scaled then ctx.draw_scaled(p, sc, scx, scy) else ctx.draw(p, 0) end
+    elseif scaled then
+        ctx.draw_offset(p, dx, dy, sc, scx, scy)
+    else
+        ctx.draw_offset(p, dx, dy)
+    end
+end
+
 --- Tooltips for a card area, drawn in the overlay pass.
 ---
 --- UIBox:draw deliberately skips h_popup in its children loop (ui.lua:288) --
@@ -619,13 +722,8 @@ local function draw_popups(ctx, area, sc, scx, scy)
             -- Ride the area's draw-time scale, if any: a popup anchors to its
             -- card's REAL transform, and the visible card may have been drawn
             -- scaled about the row's centre.
-            if sc and sc ~= 1 then
-                ctx.draw_scaled(ch.h_popup, sc, scx, scy)
-                ctx.draw_scaled(ch.d_popup, sc, scx, scy)
-            else
-                ctx.draw(ch.h_popup, 0)
-                ctx.draw(ch.d_popup, 0)
-            end
+            put_popup(ctx, c, ch.h_popup, sc, scx, scy)
+            put_popup(ctx, c, ch.d_popup, sc, scx, scy)
         end
     end
 end
@@ -647,6 +745,75 @@ local function is_hand_popup(obj)
         if ch and (ch.h_popup == obj or ch.d_popup == obj) then
             return true
         end
+    end
+    return false
+end
+
+--- Clamp an arbitrary popup (already positioned by dx, dy and optional scale
+--- sc about (ax, ay)) inside the panel's pixel bounds.
+local function draw_clamped_popup(ctx, p, dx, dy, sc, ax, ay)
+    if not p or p.REMOVED or not p.T then return end
+    dx, dy = dx or 0, dy or 0
+    local s = sc or 1
+    if ctx.to_panel and ctx.S_px and ctx.S_px > 0 then
+        local function tx(x)
+            if s ~= 1 and ax then return dx + ax + (x - ax) * s end
+            return x + dx
+        end
+        local function ty(y)
+            if s ~= 1 and ay then return dy + ay + (y - ay) * s end
+            return y + dy
+        end
+        local m = POPUP_MARGIN_PX
+        local bx, by, bw, bh = popup_bounds(p)
+        local x0, y0 = ctx.to_panel(tx(bx), ty(by))
+        local x1, y1 = ctx.to_panel(tx(bx + bw), ty(by + bh))
+        local dxp, dyp = 0, 0
+        if (y1 - y0) + 2 * m >= ctx.h or y0 < m then
+            dyp = m - y0
+        elseif y1 > ctx.h - m then
+            dyp = (ctx.h - m) - y1
+        end
+        if (x1 - x0) + 2 * m >= ctx.w or x0 < m then
+            dxp = m - x0
+        elseif x1 > ctx.w - m then
+            dxp = (ctx.w - m) - x1
+        end
+        dx = dx + dxp / ctx.S_px
+        dy = dy + dyp / ctx.S_px
+    end
+    if s ~= 1 and ax then
+        ctx.draw_offset(p, dx, dy, s, ax, ay)
+    elseif dx ~= 0 or dy ~= 0 then
+        ctx.draw_offset(p, dx, dy)
+    else
+        ctx.draw(p, 0)
+    end
+end
+
+local function is_alert(obj)
+    return obj ~= nil and obj.config ~= nil
+       and obj.config.instance_type == "ALERT"
+end
+
+--- True when `alert` is bonded/parented to an element owned by a live
+--- non-alert section on screen 2.
+local function alert_anchor_owned(alert)
+    if not alert then return false end
+    local m = (alert.role and alert.role.major) or alert.parent
+    local guard = 0
+    while m and guard < 12 do
+        local box = m.UIBox
+        for i = 1, #sections.list do
+            local s = sections.list[i]
+            if s.name ~= "alerts" and s.live() then
+                if s.owns(m) or (box and s.owns(box)) then
+                    return true
+                end
+            end
+        end
+        m = (m.role and m.role.major) or m.parent
+        guard = guard + 1
     end
     return false
 end
@@ -823,7 +990,7 @@ sections.list = {
         overlay = function(ctx)
             for _, p in ipairs(G.I.POPUP or {}) do
                 if not p.REMOVED and blind_popup(p) then
-                    ctx.draw(p, 0)
+                    draw_clamped_popup(ctx, p, 0, 0)
                 end
             end
         end,
@@ -900,6 +1067,11 @@ sections.list = {
             end
             return pack_region()
         end,
+
+        -- pack_region() is computed from G.pack_cards.T (a real CardArea, not
+        -- a UIBox alignment box), so room-edge clamping would shave off the
+        -- "Choose N" / Skip banner on 4:3 panels.
+        no_clamp = true,
 
         draw = function(ctx)
             -- Lift the cards inside the box. Re-applied every frame because
@@ -1384,10 +1556,10 @@ sections.list = {
                 local ch = card.children
                 if ch then
                     if ch.h_popup then
-                        ctx.draw_offset(ch.h_popup, dx, dy, CONS_SCALE, ax, ay)
+                        draw_clamped_popup(ctx, ch.h_popup, dx, dy, CONS_SCALE, ax, ay)
                     end
                     if ch.d_popup then
-                        ctx.draw_offset(ch.d_popup, dx, dy, CONS_SCALE, ax, ay)
+                        draw_clamped_popup(ctx, ch.d_popup, dx, dy, CONS_SCALE, ax, ay)
                     end
                 end
             end
@@ -1431,7 +1603,29 @@ sections.list = {
         end,
 
         owns = function(obj)
-            return obj == G.OVERLAY_MENU
+            if obj == G.OVERLAY_MENU then return true end
+            local yc = G.your_collection
+            if type(yc) == "table" then
+                for i = 1, #yc do
+                    if card_in(obj, yc[i]) then return true end
+                end
+            end
+            if obj.config and obj.config.instance_type == "POPUP" then
+                local m, guard = (obj.role and obj.role.major) or obj.parent, 0
+                while m and guard < 12 do
+                    if m == G.OVERLAY_MENU or m.UIBox == G.OVERLAY_MENU then
+                        return true
+                    end
+                    if type(yc) == "table" then
+                        for i = 1, #yc do
+                            if card_in(m, yc[i]) then return true end
+                        end
+                    end
+                    m = (m.role and m.role.major) or m.parent
+                    guard = guard + 1
+                end
+            end
+            return false
         end,
 
         -- MODAL: this section's region wins over whatever it opened on top of,
@@ -1483,6 +1677,93 @@ sections.list = {
 
         draw = function(ctx)
             ctx.draw(G.OVERLAY_MENU, 0)
+            local yc = G.your_collection
+            if type(yc) == "table" then
+                for i = 1, #yc do
+                    draw_card_furniture(ctx, yc[i])
+                end
+            end
+        end,
+
+        overlay = function(ctx)
+            local yc = G.your_collection
+            for _, p in ipairs(G.I.POPUP or {}) do
+                if not p.REMOVED then
+                    local m, guard = (p.role and p.role.major) or p.parent, 0
+                    local anchor_card = nil
+                    local hit = false
+                    while m and guard < 12 do
+                        if m.area and not anchor_card then anchor_card = m end
+                        if m == G.OVERLAY_MENU or m.UIBox == G.OVERLAY_MENU then
+                            hit = true
+                            break
+                        end
+                        if type(yc) == "table" then
+                            for i = 1, #yc do
+                                if card_in(m, yc[i]) then
+                                    anchor_card = m
+                                    hit = true
+                                    break
+                                end
+                            end
+                            if hit then break end
+                        end
+                        m = (m.role and m.role.major) or m.parent
+                        guard = guard + 1
+                    end
+                    if hit then
+                        put_popup(ctx, anchor_card, p)
+                    end
+                end
+            end
+        end,
+    },
+
+    -- "New!" alert badges -- the red "!" on Collection buttons and the like.
+    --
+    -- They are their own top-level UIBoxes: set_alerts builds them with
+    -- `instance_type = 'ALERT'` and `major = <the button>` (common_events.lua:
+    -- 725), and Game:draw renders them from a dedicated G.I.ALERT pass
+    -- (game.lua:3230). The main-menu one, G.collection_alert, has no instance
+    -- type and comes through the UIBOX pass instead (common_events.lua:742).
+    -- Neither route follows the button they decorate, so with the menu on
+    -- screen 2 the badges were left floating on screen 1, over the title.
+    --
+    -- Owned BY ANCHOR: a badge belongs on screen 2 exactly when the thing it
+    -- is bonded to is owned by a live section -- so a badge on an in-run
+    -- overlay (which stays on screen 1) stays there too. Drawn last, in the
+    -- overlay pass, so it sits on top of its button like vanilla.
+    {
+        name = "alerts",
+
+        live = function()
+            return G ~= nil
+               and ((G.I and G.I.ALERT and next(G.I.ALERT) ~= nil)
+                    or G.collection_alert ~= nil)
+        end,
+
+        owns = function(obj)
+            return (obj == G.collection_alert or is_alert(obj))
+               and alert_anchor_owned(obj)
+        end,
+
+        region = nil,
+
+        draw = function() end,
+
+        overlay = function(ctx)
+            for _, a in pairs(G.I.ALERT or {}) do
+                if not a.REMOVED and not a.parent and alert_anchor_owned(a) then
+                    ctx.draw(a, 0)
+                end
+            end
+            -- The main menu is not drawn on screen 2 while an overlay is up
+            -- (see main_menu.draw), so neither is its badge.
+            local ca = G.collection_alert
+            if ca and not ca.REMOVED and not G.OVERLAY_MENU
+               and alert_anchor_owned(ca) then
+                ctx.draw(ca, 0)
+            end
         end,
     },
 

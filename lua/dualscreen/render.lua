@@ -433,6 +433,15 @@ function render.draw(canvas, w, h)
     ctx.r = r
     ctx.S = S
 
+    -- Panel geometry, so a section can tell whether something it is about to
+    -- draw actually fits on the panel (tooltips, chiefly). S_px is panel
+    -- pixels per room tile at this pass's zoom.
+    ctx.w, ctx.h = w, h
+    ctx.S_px = S * k
+    function ctx.to_panel(tx, ty)
+        return slack_x + (tx - r.x) * S * k, slack_y + (ty - r.y) * S * k
+    end
+
     --- Draw `obj` shifted by (dx, dy) tiles, recording the shift for the hash.
     ---
     --- Used to place a HUD element into a corner of the panel without moving

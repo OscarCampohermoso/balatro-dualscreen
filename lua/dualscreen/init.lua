@@ -135,6 +135,7 @@ hook("textinput", function(text) return keyboard.textinput(text) end)
 hook("gamepadpressed", function(_joystick, button) return gamepad.pressed(button) end)
 hook("gamepadreleased", function(_joystick, button) return gamepad.released(button) end)
 hook("keypressed",     function(key)               return gamepad.keypressed(key) end)
+hook("keyreleased",    function(key)               return gamepad.keyreleased(key) end)
 -- Hooked LAST so it is checked FIRST: while the soft keyboard is up it must
 -- consume the keypressed twin of each character before anything else sees it.
 hook("keypressed",     function(key)               return keyboard.keypressed(key) end)
@@ -888,6 +889,21 @@ function love.update(dt)
                 return
             end
             return orig_bpu(self, button, dt)
+        end
+
+        -- Deterministic up/down between the hand, the consumables and the
+        -- jokers. Wrapping navigate_focus catches every input route (d-pad
+        -- button, arrow key, stick) at the one place they all converge.
+        if Controller.navigate_focus then
+            local orig_nav = Controller.navigate_focus
+            Controller.navigate_focus = function(self, dir)
+                if dir then
+                    local ok, handled = pcall(gamepad.navigate, self, dir)
+                    if ok and handled then return end
+                    if not ok then DS.log("navigate failed: " .. tostring(handled)) end
+                end
+                return orig_nav(self, dir)
+            end
         end
 
         DS.log("wrapped Controller hover/press for screen-2 sections")

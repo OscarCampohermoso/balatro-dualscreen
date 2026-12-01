@@ -197,14 +197,9 @@ public class CompanionDisplayManager implements DisplayManager.DisplayListener {
      * hand back to screen 1.
      */
     private boolean userHidden;
-    private int targetRefreshHz = 60;
-
-    public void setTargetRefreshRate(int hz) {
-        targetRefreshHz = hz;
-        if (presentation != null) {
-            presentation.setTargetRefreshRate(hz);
-        }
-    }
+    private int shownPhysW = -1;
+    private int shownPhysH = -1;
+    private int shownRotation = -1;
 
     /**
      * True when a Presentation is up AND the player has not hidden it. This is
@@ -319,9 +314,21 @@ public class CompanionDisplayManager implements DisplayManager.DisplayListener {
             return;
         }
 
-        // Banjo tears down and rebuilds rather than trying to adapt in place.
-        // A changed display may have a new size or rotation, and rebuilding is
-        // both simpler and cheap.
+        // Rebuild ONLY when physical dimensions or rotation actually changed.
+        // Refresh-rate, HDR, or brightness state notifications fire
+        // onDisplayChanged too, and tearing down the Presentation on those
+        // causes visible black-frame popping and resets DS.active.
+        Display cur = presentation.getDisplay();
+        if (cur != null && cur.isValid()) {
+            Display.Mode m = cur.getMode();
+            int pw = (m != null) ? m.getPhysicalWidth() : 0;
+            int ph = (m != null) ? m.getPhysicalHeight() : 0;
+            int rot = cur.getRotation();
+            if (pw == shownPhysW && ph == shownPhysH && rot == shownRotation) {
+                return;
+            }
+        }
+
         dismissPresentation();
         refreshPresentation();
     }
@@ -363,12 +370,15 @@ public class CompanionDisplayManager implements DisplayManager.DisplayListener {
         try {
             p.show();
             presentation = p;
+            Display.Mode dm = display.getMode();
+            shownPhysW = (dm != null) ? dm.getPhysicalWidth() : 0;
+            shownPhysH = (dm != null) ? dm.getPhysicalHeight() : 0;
+            shownRotation = display.getRotation();
             presentation.setStatus("foreground, display " + display.getDisplayId());
             // Replay whatever we last knew, so a Presentation recreated by a
             // lifecycle event does not sit blank until the next hand mutation.
             presentation.updateSnapshot(latest);
             presentation.setHidden(userHidden);
-            presentation.setTargetRefreshRate(targetRefreshHz);
             Log.i(TAG, "companion shown on display "
                     + display.getDisplayId() + " / " + display.getName());
         } catch (WindowManager.InvalidDisplayException e) {

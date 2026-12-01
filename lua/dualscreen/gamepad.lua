@@ -134,10 +134,14 @@ local function move(delta)
     log("cursor -> " .. gamepad.cursor)
 end
 
+-- Vanilla's focus target as of the last tick, for change detection.
+local last_vt = nil
+
 --- Take ownership: our cursor becomes the one selection on screen.
 --- Clearing vanilla's focus target is what prevents the double indicator.
 function gamepad.engage()
     gamepad.engaged = true
+    last_vt = nil
     local c = G and G.CONTROLLER
     local vt = c and c.focused and c.focused.target
     if vt and vt.states and vt.states.focus then
@@ -145,9 +149,6 @@ function gamepad.engage()
     end
     if c and c.focused then c.focused.target = nil end
 end
-
--- Vanilla's focus target as of the last tick, for change detection.
-local last_vt = nil
 
 --- Per-tick reconciler: negotiate ownership with vanilla's focus, then keep
 --- exactly one visual selection alive.
@@ -266,6 +267,43 @@ local function handle(code)
     return false
 end
 
+local ARROW_TO_DPAD = {
+    up    = "dpup",
+    down  = "dpdown",
+    left  = "dpleft",
+    right = "dpright",
+}
+
+local function ensure_controller_hid(c, btn)
+    if not c then return end
+    if c.set_HID_flags then
+        pcall(c.set_HID_flags, c, "button", btn)
+    end
+    if c.HID then
+        c.HID.controller = true
+        c.HID.dpad = true
+    end
+    if c.GAMEPAD and not c.GAMEPAD.object and love.joystick then
+        for _, j in ipairs(love.joystick.getJoysticks() or {}) do
+            if j:isGamepad() then
+                c.GAMEPAD.object = j
+                break
+            end
+        end
+    end
+end
+
+--- Should horizontal D-pad presses re-engage the hand right now?
+--- Only when already engaged or when vanilla holds no focus target at all --
+--- if the player navigated UP onto consumables, jokers, or pack cards, left
+--- and right must step across THAT row rather than yanking back to the hand.
+local function should_claim_horizontal()
+    if not in_hand_context() then return false end
+    if gamepad.engaged then return true end
+    local c = G and G.CONTROLLER
+    return not (c and c.focused and c.focused.target)
+end
+
 --- love.gamepadpressed route.
 function gamepad.pressed(button)
     log("gamepadpressed " .. tostring(button))
@@ -276,9 +314,7 @@ function gamepad.pressed(button)
         (button == "x" and "x") or
         (button == "y" and "y") or nil
     if not code then return false end
-    -- The d-pad's horizontal is the hand's home input: it re-engages the hand
-    -- cursor no matter where vanilla's focus wandered.
-    if (code == "left" or code == "right") and in_hand_context() then
+    if (code == "left" or code == "right") and should_claim_horizontal() then
         gamepad.engage()
     end
     return handle(code)
@@ -314,19 +350,47 @@ function gamepad.released(button)
     return true
 end
 
---- love.keypressed route. This device delivers the D-pad as arrow keys.
+--- love.keypressed route. Handheld D-pads often arrive as arrow keys, which
+--- vanilla's key_press_update ignores (and worse: love.keypressed flips HID
+--- to 'key', clearing controller focus). Route all four arrows as real D-pad
+--- buttons unless a text input field has focus.
 function gamepad.keypressed(key)
+    local btn = ARROW_TO_DPAD[key]
+    if not btn then return false end
+    local c = G and G.CONTROLLER
+    if c and c.text_input_hook then return false end
+
+    log("keypressed " .. tostring(key) .. " -> " .. btn)
+    ensure_controller_hid(c, btn)
+
     local code =
         (key == "left"  and "left")  or
         (key == "right" and "right") or nil
-    if not code then return false end
-    log("keypressed " .. tostring(key))
-    -- This device's d-pad arrives as arrow keys; same home-input rule as the
-    -- real-button route above.
-    if in_hand_context() then
+    if code and should_claim_horizontal() then
         gamepad.engage()
+        return handle(code)
     end
-    return handle(code)
+
+    if c and c.button_press then
+        local pressed = c.pressed_buttons and c.pressed_buttons[btn]
+        local held = c.held_buttons and c.held_buttons[btn]
+        if not pressed and not held then
+            pcall(c.button_press, c, btn)
+        end
+    end
+    return true
+end
+
+--- love.keyreleased twin for arrow-key D-pads so hold-repeat terminates cleanly.
+function gamepad.keyreleased(key)
+    local btn = ARROW_TO_DPAD[key]
+    if not btn then return false end
+    local c = G and G.CONTROLLER
+    if c and c.text_input_hook then return false end
+    if c and c.button_release then
+        pcall(c.button_release, c, btn)
+    end
+    return true
 end
 
 --- Unconditional axis dump. Runs before ANY gating, because an earlier
@@ -400,6 +464,286 @@ function gamepad.dump_axes()
             log("AXES " .. table.concat(parts, " ") ..
                 (#hats > 0 and ("  " .. table.concat(hats, " ")) or ""))
         end
+end
+
+--------------------------------------------------------------------------
+-- DETERMINISTIC SPATIAL NAVIGATION BETWEEN HAND, PACKS, CONSUMABLES & JOKERS.
+--
+-- Vanilla's Controller:update_focus(dir) has two blind spots here:
+--   1. While this module owns the hand, vanilla's focused.target is nil and
+--      G.CURSOR sits wherever it was last parked, so UP measured from a stale
+--      point.
+--   2. Nodes without focus_args.nav (every Card in G.consumeables and G.jokers)
+--      are only eligible for 'U'/'D' inside a 45-degree cone (|dx| <= |dy|,
+--      controller.lua:1406). Because G.consumeables is parked at the far right
+--      (either top-right of screen 2, or underneath a widened joker row on
+--      screen 1), |dx| exceeds |dy| from most of the hand AND from centered
+--      jokers -- leaving consumables in a geometric dead zone.
+--
+-- Explicit tier routing makes every press deterministic in both settings modes
+-- (consumables on screen 2 or on screen 1, wide jokers on or off) as well as
+-- inside Arcana/Spectral booster packs.
+--------------------------------------------------------------------------
+
+local function tile_scale()
+    return (G.TILESCALE or 1) * (G.TILESIZE or 20)
+end
+
+--- Park G.CURSOR on `node`'s focus point, in absolute tiles.
+local function park_cursor_on(c, node)
+    if not node or not node.put_focused_cursor then return end
+    local ok, px, py = pcall(node.put_focused_cursor, node)
+    if not ok or not px then return end
+    local s = tile_scale()
+    c:update_cursor({ x = px / s, y = py / s })
+end
+
+--- Hand vanilla focus to `node`, mirroring Controller:update_focus's end state.
+local function focus_node(c, node)
+    local prev = c.focused.target
+    if prev and prev.states and prev.states.focus then
+        prev.states.focus.is = false
+    end
+    c.focused.prev_target = prev
+    c.focused.target = node
+    last_vt = node
+    node.states.focus.can = true
+    node.states.focus.is = true
+    if c.HID then
+        c.HID.controller = true
+        c.HID.dpad = true
+    end
+    c:update_cursor()
+    if prev ~= node and G then
+        G.VIBRATION = (G.VIBRATION or 0) + 0.7
+    end
+end
+
+local function consumables_on_panel()
+    local ok, sections = pcall(require, "dualscreen.sections")
+    return ok and sections.consumables_on_panel and sections.consumables_on_panel()
+end
+
+local function pack_uses_hand()
+    local ok, sections = pcall(require, "dualscreen.sections")
+    return ok and sections.pack_uses_hand and sections.pack_uses_hand()
+end
+
+local function larger_jokers_on()
+    local ok, settings = pcall(require, "dualscreen.settings")
+    return ok and settings.larger_jokers and settings.larger_jokers()
+end
+
+local function focusable(c, node)
+    if not node or node.REMOVED or not node.states then return false end
+    local ok, res = pcall(c.is_node_focusable, c, node)
+    return ok and res
+end
+
+local function focusable_cards(c, area)
+    local out = {}
+    local cards = area and area.cards
+    if not cards then return out end
+    for _, cd in ipairs(cards) do
+        if focusable(c, cd) then out[#out + 1] = cd end
+    end
+    return out
+end
+
+-- Remembered so going hand -> consumables -> hand -> consumables returns to
+-- the same consumable instead of always the first.
+gamepad._last_cons = nil
+
+local function pick_consumable(c)
+    local list = focusable_cards(c, G.consumeables)
+    if #list == 0 then return nil end
+    local last = gamepad._last_cons
+    if last then
+        for _, cd in ipairs(list) do
+            if cd == last then return cd end
+        end
+    end
+    return list[1]
+end
+
+local function nearest_in_area(c, area, from)
+    local list = focusable_cards(c, area)
+    if #list == 0 then return nil end
+    local fx = from and from.T and (from.T.x + from.T.w / 2) or 0
+    local best, bd = nil, math.huge
+    for _, cd in ipairs(list) do
+        if cd.T then
+            local d = math.abs(cd.T.x + cd.T.w / 2 - fx)
+            if d < bd then best, bd = cd, d end
+        end
+    end
+    return best or list[1]
+end
+
+local function step_in_area(c, area, cur, delta)
+    local list = focusable_cards(c, area)
+    for i, cd in ipairs(list) do
+        if cd == cur then
+            return list[i + delta], i, #list
+        end
+    end
+    return nil, 0, #list
+end
+
+local function disengage_to(c, node)
+    if gamepad._focused then
+        set_focus(gamepad._focused, false)
+        gamepad._focused = nil
+    end
+    local hc = gamepad.focused_card()
+    if hc then set_focus(hc, false) end
+    gamepad.engaged = false
+    focus_node(c, node)
+    if G.consumeables and node.area == G.consumeables then
+        gamepad._last_cons = node
+    end
+end
+
+local function return_to_hand(c)
+    gamepad.engage()
+    local card = gamepad.focused_card()
+    if card then park_cursor_on(c, card) end
+    gamepad.sync_focus()
+end
+
+--- Called from the Controller:navigate_focus wrap. Returns true if handled.
+function gamepad.navigate(c, dir)
+    if not dir or not c or not c.focused or not in_hand_context() then
+        return false
+    end
+    local ft = c.focused.target
+
+    -- 1. Starting from the hand cursor.
+    if gamepad.engaged and (ft == nil or ft.area == G.hand) then
+        if dir ~= "U" then
+            if dir == "D" then
+                local card = gamepad.focused_card()
+                if card then park_cursor_on(c, card) end
+            end
+            return false
+        end
+
+        local card = gamepad.focused_card()
+
+        -- In Arcana / Spectral packs, pack cards sit directly above the hand.
+        if pack_uses_hand() then
+            local p = nearest_in_area(c, G.pack_cards, card)
+            if p then disengage_to(c, p); return true end
+        end
+
+        local cons = pick_consumable(c)
+        local joker = nearest_in_area(c, G.jokers, card)
+        if cons then
+            local hand_n = #(G.hand and G.hand.cards or {})
+            local right_half = hand_n > 0 and gamepad.cursor > math.ceil(hand_n / 2)
+            if consumables_on_panel() or larger_jokers_on()
+               or not joker or right_half then
+                disengage_to(c, cons)
+                return true
+            end
+        end
+        if joker then
+            disengage_to(c, joker)
+            return true
+        end
+        if card then park_cursor_on(c, card) end
+        return false
+    end
+
+    -- 2. Starting from an Arcana / Spectral booster pack row.
+    if ft and G.pack_cards and ft.area == G.pack_cards and pack_uses_hand() then
+        if dir == "L" or dir == "R" then
+            local nxt = step_in_area(c, G.pack_cards, ft, dir == "L" and -1 or 1)
+            if nxt then disengage_to(c, nxt) end
+            return true
+        elseif dir == "D" then
+            return_to_hand(c)
+            return true
+        elseif dir == "U" then
+            local cons = pick_consumable(c)
+            if cons then disengage_to(c, cons); return true end
+            local j = nearest_in_area(c, G.jokers, ft)
+            if j then disengage_to(c, j); return true end
+            return true
+        end
+    end
+
+    -- 3. Starting from G.consumeables (whether drawn on screen 2 or screen 1).
+    if ft and G.consumeables and ft.area == G.consumeables then
+        gamepad._last_cons = ft
+        if dir == "L" or dir == "R" then
+            local nxt, idx = step_in_area(c, G.consumeables, ft, dir == "L" and -1 or 1)
+            if nxt then
+                disengage_to(c, nxt)
+                return true
+            end
+            if dir == "L" and idx == 1 then
+                local jlist = focusable_cards(c, G.jokers)
+                if #jlist > 0 then
+                    disengage_to(c, jlist[#jlist])
+                    return true
+                end
+            end
+            return true
+        elseif dir == "U" then
+            local j = nearest_in_area(c, G.jokers, ft)
+            if j then disengage_to(c, j) end
+            return true
+        elseif dir == "D" then
+            if pack_uses_hand() then
+                local p = nearest_in_area(c, G.pack_cards, ft)
+                if p then disengage_to(c, p); return true end
+            end
+            return_to_hand(c)
+            return true
+        end
+    end
+
+    -- 4. Starting from G.jokers.
+    if ft and G.jokers and ft.area == G.jokers then
+        if dir == "L" or dir == "R" then
+            local nxt, idx, total = step_in_area(c, G.jokers, ft, dir == "L" and -1 or 1)
+            if nxt then
+                disengage_to(c, nxt)
+                return true
+            end
+            if dir == "R" and idx == total then
+                local clist = focusable_cards(c, G.consumeables)
+                if #clist > 0 then
+                    disengage_to(c, clist[1])
+                    return true
+                end
+                return true
+            end
+            -- Left edge of jokers: let vanilla reach Run Info / Options.
+            return false
+        elseif dir == "D" then
+            local cons = pick_consumable(c)
+            if cons and (consumables_on_panel() or larger_jokers_on()) then
+                disengage_to(c, cons)
+                return true
+            end
+            if pack_uses_hand() then
+                local p = nearest_in_area(c, G.pack_cards, ft)
+                if p then disengage_to(c, p); return true end
+            end
+            return_to_hand(c)
+            return true
+        end
+    end
+
+    -- 5. Starting from Sort Hand / Play / Discard cluster below the hand.
+    if ft and G.buttons and ft.UIBox == G.buttons and dir == "U" then
+        return_to_hand(c)
+        return true
+    end
+
+    return false
 end
 
 --- The analog stick needs no polling here any more.

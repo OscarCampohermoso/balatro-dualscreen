@@ -320,10 +320,11 @@ public class BalatroActivity extends GameActivity {
         }
         UI.post(new Runnable() {
             @Override public void run() {
+                // Only switch Display.Mode on the primary GL window (display 0).
+                // Display 2 is a passive View updated when LOVE pushes frames,
+                // and changing preferredDisplayModeId on a Presentation fires
+                // DisplayListener.onDisplayChanged on the secondary display.
                 applyWindowRefreshRate(self.getWindow(), targetHz);
-                if (self.companion != null) {
-                    self.companion.setTargetRefreshRate(targetHz);
-                }
             }
         });
     }

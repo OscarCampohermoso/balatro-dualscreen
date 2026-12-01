@@ -33,7 +33,6 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
-import com.balatro.dualscreen.BalatroActivity;
 import java.nio.ByteBuffer;
 /**
  * The window on the secondary display. Deliberately as thin as Banjo's - all
@@ -103,10 +102,6 @@ public class CompanionPresentation extends Presentation {
 
         view = new CompanionProbeView(getContext());
         setContentView(view);
-    }
-
-    public void setTargetRefreshRate(int targetHz) {
-        BalatroActivity.applyWindowRefreshRate(getWindow(), getDisplay(), targetHz);
     }
 
     /** Push a one-line status string to the probe view. */
