@@ -118,6 +118,24 @@ function bridge.panel_size()
     return tonumber(w), tonumber(h)
 end
 
+--- True when a native SurfaceView EGL target is ready for zero-readback blit.
+function bridge.gpu_ready()
+    if not ds or not ds.gpu_ready then
+        return false
+    end
+    local okp, res = pcall(ds.gpu_ready)
+    return okp and res and true or false
+end
+
+--- Blit the currently bound LOVE Canvas straight to screen 2's EGLSurface.
+function bridge.present_canvas(w, h)
+    if not ds or not ds.present_canvas then
+        return false
+    end
+    local okp, res = pcall(ds.present_canvas, w, h)
+    return okp and res and true or false
+end
+
 --- Ship a rendered frame. `data` is raw RGBA8 bytes.
 function bridge.push_pixels(data, w, h)
     if not ds or not ds.push_pixels then

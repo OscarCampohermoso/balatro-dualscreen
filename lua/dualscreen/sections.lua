@@ -210,6 +210,49 @@ local PACK_PAD_BOTTOM = 0.8
 sections.BUTTON_DROP = BUTTON_DROP
 
 --------------------------------------------------------------------------
+-- Dynamic panel aspect-ratio helpers (1.15:1 vs 4:3 vs 16:9).
+--
+-- Derived strictly from DS.panel_w / DS.panel_h at runtime -- never from
+-- hardcoded pixel resolutions -- so wider 4:3 panels use their horizontal
+-- room without clipping tall menus or shrinking shop / blind / pack layouts.
+--------------------------------------------------------------------------
+
+local BASE_ASPECT = 1.15
+local MID_ASPECT  = 4 / 3
+local WIDE_ASPECT = 16 / 9
+
+local function panel_aspect()
+    local pw = DS and DS.panel_w or 0
+    local ph = DS and DS.panel_h or 0
+    if pw > 0 and ph > 0 then
+        return pw / ph
+    end
+    local tw = (G and G.TILE_W) or 20
+    local th = (G and G.TILE_H) or 11.5
+    return tw / th
+end
+
+local function aspect_lerp(v_tall, v_43, v_wide)
+    local a = panel_aspect()
+    if a <= BASE_ASPECT then return v_tall end
+    if a <= MID_ASPECT then
+        local t = (a - BASE_ASPECT) / (MID_ASPECT - BASE_ASPECT)
+        return v_tall + (v_43 - v_tall) * t
+    end
+    if a >= WIDE_ASPECT then return v_wide end
+    local t = (a - MID_ASPECT) / (WIDE_ASPECT - MID_ASPECT)
+    return v_43 + (v_wide - v_43) * t
+end
+
+local function pack_span()
+    return aspect_lerp(PACK_CARD_SPAN, 10.95, 11.70)
+end
+
+local function pack_width()
+    return aspect_lerp(PACK_WIDTH, 11.40, 12.20)
+end
+
+--------------------------------------------------------------------------
 
 --- Any of the five booster-pack states. One definition, in snapshot.lua --
 --- layout.lua needs the same test and duplicates drift.
@@ -217,36 +260,36 @@ local function is_pack_state()
     return snap().is_pack_state()
 end
 
---- The VISIBLE width of the open overlay menu, in tiles, or nil.
+--- Visible centre and extent (cx, cy, w, h) of the open overlay menu, in
+--- room-relative tiles, or nil.
 ---
---- Not from G.OVERLAY_MENU.T. Measured on device, that is
----     overlay T=(-40.00,-23.00 100.00x57.50)   room=20.0x11.5
---- -- a backdrop five times the size of the room, not the dialog. Note that
---- a UIBox's T is an alignment box rather than a visible extent; this is the
---- most extreme example of it so far, and sizing from it collapsed every menu
---- to the fallback zoom.
----
---- The dialog is the ROOT's child, so the union of the root's children is the
---- box actually drawn. Anything as wide as the room is treated as another
---- backdrop and rejected, which sends the caller to the fixed-zoom fallback.
-local function overlay_width()
+--- Measured from UIRoot's children rather than G.OVERLAY_MENU.T (which is a
+--- 100x57.5 backdrop alignment box). Measuring both width AND height lets
+--- wider 4:3 panels enlarge compact dialogs while guaranteeing tall ones
+--- (Collection's 3x5 grid, multi-toggle Settings tabs) never clip vertically.
+local function overlay_extent()
     local o = G and G.OVERLAY_MENU
     local root = type(o) == "table" and o.UIRoot or nil
     if not root or not root.children then return nil end
 
     local tw = (G and G.TILE_W) or 20
-    local x0, x1
+    local th = (G and G.TILE_H) or 11.5
+    local x0, y0, x1, y1
     for _, c in pairs(root.children) do
-        if type(c) == "table" and c.T and (c.T.w or 0) > 0 and (c.T.w or 0) < tw * 1.5 then
+        if type(c) == "table" and c.T
+           and (c.T.w or 0) > 0 and (c.T.w or 0) < tw * 1.4
+           and (c.T.h or 0) > 0 and (c.T.h or 0) < th * 1.4 then
             x0 = math.min(x0 or c.T.x, c.T.x)
+            y0 = math.min(y0 or c.T.y, c.T.y)
             x1 = math.max(x1 or (c.T.x + c.T.w), c.T.x + c.T.w)
+            y1 = math.max(y1 or (c.T.y + c.T.h), c.T.y + c.T.h)
         end
     end
-    if not x0 or not x1 then return nil end
+    if not x0 or not x1 or not y0 or not y1 then return nil end
 
-    local w = x1 - x0
-    if w <= 0 or w >= tw then return nil end
-    return w
+    local w, h = x1 - x0, y1 - y0
+    if w <= 0 or w >= tw or h <= 0 then return nil end
+    return (x0 + x1) * 0.5, (y0 + y1) * 0.5, w, h
 end
 
 --- Where the optional HUD pieces are anchored: the PANEL's top corners.
@@ -435,10 +478,11 @@ local function pack_region()
         top    = anchor - PACK_CARD_PAD_TOP
         bottom = anchor + pc.T.h + PACK_BAR_BELOW
 
-        -- Constant width, centred on the cards: identical scale and identical
-        -- vertical placement in every pack. See PACK_WIDTH.
+        -- Aspect-aware width, centred on the cards: wider 4:3 panels give
+        -- jumbo/mega packs more horizontal span without clipping vertically.
+        local pw = pack_width()
         local cx = pc.T.x + pc.T.w / 2
-        left, right = cx - PACK_WIDTH / 2, cx + PACK_WIDTH / 2
+        left, right = cx - pw / 2, cx + pw / 2
     end
 
     if DS.PACK_DEBUG and not sections._pack_logged then
@@ -970,11 +1014,14 @@ sections.list = {
             if not b or not b.T or b.T.w <= 0 or b.T.h <= 0 then
                 return nil
             end
+            local ps = aspect_lerp(BLIND_PAD_SIDE, 0.35, 0.70)
+            local pt = aspect_lerp(BLIND_PAD_TOP, 0.35, 0.60)
+            local pb = aspect_lerp(BLIND_PAD_BOTTOM, 0.35, 0.60)
             return {
-                x = b.T.x - BLIND_PAD_SIDE,
-                y = b.T.y - BLIND_PAD_TOP,
-                w = b.T.w + 2 * BLIND_PAD_SIDE,
-                h = b.T.h + BLIND_PAD_TOP + BLIND_PAD_BOTTOM,
+                x = b.T.x - ps,
+                y = b.T.y - pt,
+                w = b.T.w + 2 * ps,
+                h = b.T.h + pt + pb,
             }
         end,
 
@@ -1096,9 +1143,10 @@ sections.list = {
             -- is draw-time and recorded in the hit hash, and the focused-card
             -- pass and tooltips ride the same transform so selection cannot
             -- change a card's size -- the wart that killed the enlargement.
+            local span = pack_span()
             local sc, scx, scy = 1, 0, 0
-            if pc and pc.T and pc.T.w > PACK_CARD_SPAN then
-                sc  = PACK_CARD_SPAN / pc.T.w
+            if pc and pc.T and pc.T.w > span then
+                sc  = span / pc.T.w
                 scx = pc.T.x + pc.T.w / 2
                 scy = pc.T.y + pc.T.h / 2
             end
@@ -1117,8 +1165,9 @@ sections.list = {
 
         overlay = function(ctx)
             local pc = G.pack_cards
-            if pc and pc.T and pc.T.w > PACK_CARD_SPAN then
-                draw_popups(ctx, pc, PACK_CARD_SPAN / pc.T.w,
+            local span = pack_span()
+            if pc and pc.T and pc.T.w > span then
+                draw_popups(ctx, pc, span / pc.T.w,
                             pc.T.x + pc.T.w / 2, pc.T.y + pc.T.h / 2)
             else
                 draw_popups(ctx, pc)
@@ -1157,11 +1206,12 @@ sections.list = {
             if not r or not r.T or r.T.w <= 0 or r.T.h <= 0 then
                 return nil
             end
+            local ep = aspect_lerp(EVAL_PAD, 0.45, 0.70)
             return {
-                x = r.T.x - EVAL_PAD,
-                y = r.T.y - EVAL_PAD,
-                w = r.T.w + 2 * EVAL_PAD,
-                h = r.T.h + 2 * EVAL_PAD,
+                x = r.T.x - ep,
+                y = r.T.y - ep,
+                w = r.T.w + 2 * ep,
+                h = r.T.h + 2 * ep,
             }
         end,
 
@@ -1253,11 +1303,13 @@ sections.list = {
             local parked = sh.alignment and sh.alignment.offset
                            and sh.alignment.offset.py ~= nil
             if not moving and not parked then
+                local spx = aspect_lerp(SHOP_PAD, 0.22, 0.45)
+                local spy = aspect_lerp(SHOP_PAD, 0.22, 0.35)
                 st.rect = {
-                    x = sh.T.x - SHOP_PAD,
-                    y = sh.T.y - SHOP_PAD,
-                    w = sh.T.w + 2 * SHOP_PAD,
-                    h = sh.T.h + 2 * SHOP_PAD,
+                    x = sh.T.x - spx,
+                    y = sh.T.y - spy,
+                    w = sh.T.w + 2 * spx,
+                    h = sh.T.h + 2 * spy,
                 }
             end
             return st.rect
@@ -1631,48 +1683,36 @@ sections.list = {
         -- MODAL: this section's region wins over whatever it opened on top of,
         -- even though it is drawn last. See sections.region.
         modal = true,
+        no_clamp = true,
 
-        -- FIT EACH OVERLAY TO THE PANEL, rather than one zoom for all.
+        -- FIT EACH OVERLAY TO THE PANEL'S ACTUAL ASPECT RATIO.
         --
-        -- Overlays are all aligned 'cm' against G.ROOM_ATTACH
-        -- (button_callbacks.lua:1339), so a centred crop of the room magnifies
-        -- them about their own middle and keeps them centred. The question is
-        -- how much, and a single figure cannot serve: at the zoom that suits
-        -- New Run, Settings / Stats / Credits / Language are all wider than the
-        -- panel.
-        --
-        -- Per-menu constants are not an option either -- G.FUNCS.overlay_menu
-        -- stores no identifier, so there is nothing to key them on, and any
-        -- overlay added later would be unhandled.
-        --
-        -- So the crop is derived from the overlay's own width: frame
-        -- `T.w / OVERLAY_FILL` tiles and it occupies OVERLAY_FILL of the panel
-        -- whatever its size. Wide menus get a wider crop and land smaller;
-        -- New Run is unchanged, because OVERLAY_FILL is set from what it
-        -- already measured at.
-        --
-        -- T.w only. A UIBox's T is an alignment box rather
-        -- than a visible extent -- blind select measured 31 tiles tall in an
-        -- 11.5-tile room -- so the height is not trusted, and the crop keeps the
-        -- room's aspect instead.
+        -- Measures both visible width and height of the dialog, picks an
+        -- aspect-aware horizontal fill (wider 4:3 panels get 87% fill), and
+        -- expands the crop if needed so tall dialogs (Collection's 3x5 card
+        -- grid, multi-row Settings tabs) never exceed 91% of panel height.
         region = function()
             local tw = (G and G.TILE_W) or 20
             local th = (G and G.TILE_H) or 11.5
+            local aspect = panel_aspect()
+            local fill_w = aspect_lerp(OVERLAY_FILL, 0.87, 0.78)
+            local fill_h = 0.91
 
-            local w = overlay_width() or 0
-            if w > 0 then
-                w = w / OVERLAY_FILL
+            local cx, cy, ow, oh = overlay_extent()
+            local w = (ow and ow > 0) and (ow / fill_w) or 0
+            if oh and oh > 0 and aspect > 0 then
+                local need_w = (oh / fill_h) * aspect
+                if need_w > w then w = need_w end
             end
 
-            -- Fall back to the fixed zoom when the measurement is not usable --
-            -- and clamp at both ends, so a bad reading can only ever give the
-            -- behaviour we already had rather than something worse.
             local wmin = tw / OVERLAY_ZOOM
             if w < wmin then w = wmin end
             if w > tw then w = tw end
 
-            local h = w * (th / tw)
-            return { x = (tw - w) / 2, y = (th - h) / 2, w = w, h = h }
+            local h = (aspect > 0) and (w / aspect) or (w * (th / tw))
+            cx = cx or (tw * 0.5)
+            cy = cy or (th * 0.5)
+            return { x = cx - w * 0.5, y = cy - h * 0.5, w = w, h = h }
         end,
 
         draw = function(ctx)
@@ -1824,16 +1864,19 @@ end
 --- The clamp still does its job -- blind select's 20 x 17.42 alignment box is
 --- cut down heavily -- it just no longer amputates content that is only
 --- slightly outside.
-local ROOM_OVERSHOOT = 1.6
-
 local function clamp_to_room(r)
     if not r or not G then return r end
     local tw = G.TILE_W or 20
     local th = G.TILE_H or 11.5
-    local x0 = math.max(-ROOM_OVERSHOOT, r.x)
-    local y0 = math.max(-ROOM_OVERSHOOT, r.y)
-    local x1 = math.min(tw + ROOM_OVERSHOOT, r.x + r.w)
-    local y1 = math.min(th + ROOM_OVERSHOOT, r.y + r.h)
+    -- Booster packs now supply their own trusted `no_clamp = true` region, so
+    -- clamped UIBox sections (shop, blind_select, round_eval) no longer pay a
+    -- 1.6-tile vertical dead-band tax that shrank them on 4:3 panels.
+    local ox = aspect_lerp(0.85, 0.35, 0.65)
+    local oy = aspect_lerp(0.75, 0.25, 0.45)
+    local x0 = math.max(-ox, r.x)
+    local y0 = math.max(-oy, r.y)
+    local x1 = math.min(tw + ox, r.x + r.w)
+    local y1 = math.min(th + oy, r.y + r.h)
     if x1 <= x0 or y1 <= y0 then return nil end
     return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
 end

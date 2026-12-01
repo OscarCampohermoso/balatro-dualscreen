@@ -1182,11 +1182,11 @@ function love.draw()
     end
 
     frame_n = frame_n + 1
-    -- At the 60 fps cap the panel pushes EVERY frame: 60 Hz on the panel,
-    -- same smoothness as the uncapped 119/2. Every-frame pushes were
-    -- unaffordable when N=2 was measured -- that was the old string-copy
-    -- path; the zero-copy handoff fits easily in a 16.6 ms frame.
-    local n = (G.FPS_CAP and G.FPS_CAP <= 70) and 1 or DS.PUSH_EVERY
+    -- With the zero-readback EGL SurfaceView path active there is no
+    -- glReadPixels stall or CPU copy, so screen 2 runs locked 1:1 with
+    -- screen 1 at both 60 and 120 FPS. Only throttle when on CPU fallback.
+    local gpu_fast = bridge.gpu_ready()
+    local n = (gpu_fast or (G.FPS_CAP and G.FPS_CAP <= 70)) and 1 or DS.PUSH_EVERY
     if n < 1 then n = 1 end
     if not force_push and (frame_n % n) ~= 0 then
         return
@@ -1246,9 +1246,18 @@ function love.draw()
         -- Optional CRT pass: the panel gets the same shader, same settings,
         -- as the top screen. Nil means off; push the plain canvas.
         local src = render.apply_crt(canvas, DS.panel_w, DS.panel_h) or canvas
+
+        -- Primary path: zero-readback GPU FBO -> EGLWindowSurface blit.
+        local prev_c = love.graphics.getCanvas()
+        love.graphics.setCanvas(src)
+        local gpu_ok = bridge.present_canvas(DS.panel_w, DS.panel_h)
+        love.graphics.setCanvas(prev_c)
+        if gpu_ok then
+            return
+        end
+
+        -- Fallback path: CPU readback -> shared ByteBuffer / byte[].
         local img = src:newImageData()
-        -- Zero-copy first; the string path remains as the
-        -- fallback for a native module that predates push_pixels2.
         if not bridge.push_pixels_data(img, DS.panel_w, DS.panel_h) then
             bridge.push_pixels(img:getString(), DS.panel_w, DS.panel_h)
         end

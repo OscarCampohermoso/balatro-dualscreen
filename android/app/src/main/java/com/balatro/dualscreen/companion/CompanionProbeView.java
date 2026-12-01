@@ -33,7 +33,8 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
-import android.view.View;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import com.balatro.dualscreen.BalatroActivity;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -42,15 +43,16 @@ import java.util.List;
 /**
  * The secondary display's content view.
  *
- * LOVE renders the panel and pushes finished frames here; this view blits
- * them and turns touches into semantic events. The snapshot-driven debug
- * drawing below is the fallback for before the first frame arrives.
+ * Backed by a hardware SurfaceView so LOVE can blit its off-screen Canvas FBO
+ * straight into an EGLWindowSurface on the GPU with zero CPU readback
+ * (glReadPixels) and zero UI-thread Bitmap uploads. Retains the ByteBuffer /
+ * Bitmap path as an automatic fallback.
  *
  * EDGE INSET is not cosmetic. The system edge-swipe gesture
  * monitor on display 4 stealing a drag that began at x=1, and cancelling a tap
  * at (74, 81) outright. Interactive targets stay inside EDGE_INSET.
  */
-public class CompanionProbeView extends View {
+public class CompanionProbeView extends SurfaceView implements SurfaceHolder.Callback {
     private static final String TAG = "BalatroDS";
 
     /** Keep touch targets this far from the panel edge. */
@@ -116,9 +118,18 @@ public class CompanionProbeView extends View {
 
     private Bitmap frame;
     private ByteBuffer frameBuf;
+    private volatile boolean surfaceReady;
+    private boolean fallbackDrawEnabled;
     private long blitTotalNs, blitCount;
     private final Rect frameSrc = new Rect();
     private final Rect frameDst = new Rect();
+
+    private void enableFallbackDraw() {
+        if (!fallbackDrawEnabled) {
+            fallbackDrawEnabled = true;
+            setWillNotDraw(false);
+        }
+    }
 
     /**
      * Upload a raw RGBA8 frame. Timed: a full 1240x1080 frame is 5.4 MB, and
@@ -167,6 +178,7 @@ public class CompanionProbeView extends View {
     }
 
     private void ensureBitmap(int w, int h) {
+        enableFallbackDraw();
         if (frame == null || frame.getWidth() != w || frame.getHeight() != h) {
             if (frame != null) {
                 frame.recycle();
@@ -221,7 +233,11 @@ public class CompanionProbeView extends View {
 
     public CompanionProbeView(Context context) {
         super(context);
-        setBackgroundColor(Color.BLACK);
+        // Do NOT set an opaque View background here: SurfaceView punches a
+        // transparent hole through the window so its hardware EGL surface
+        // underneath is visible, and an opaque View background paints over
+        // that hole. CompanionPresentation sets the Window background black.
+        getHolder().addCallback(this);
 
         title.setColor(0xFFE53935);
         title.setTextSize(52f);
@@ -292,6 +308,23 @@ public class CompanionProbeView extends View {
         sortRect.set(discardRect.right + 30, top, discardRect.right + 30 + bw, top + bh);
     }
 
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        // Dimensions arrive immediately afterwards in surfaceChanged.
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        surfaceReady = (w > 0 && h > 0);
+        BalatroActivity.setCompanionSurface(holder.getSurface(), w, h);
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
+        BalatroActivity.setCompanionSurface(null, 0, 0);
+    }
+
     // --- input ------------------------------------------------------------
 
     @Override
@@ -319,13 +352,15 @@ public class CompanionProbeView extends View {
             return true;
         }
 
+        final boolean canInput = surfaceReady || frame != null;
+
         if (action == MotionEvent.ACTION_DOWN) {
             downX = e.getX();
             downY = e.getY();
             dragging = false;
-            dragCard = (frame != null && "RUN".equals(snapshot.displayMode))
+            dragCard = (canInput && "RUN".equals(snapshot.displayMode))
                     ? cardAt((int) downX, (int) downY) : -1;
-            if (frame != null) {
+            if (canInput) {
                 // Hold-to-inspect. Sent as a COORDINATE, not a hand index:
                 // Lua resolves it against the screen-2 hash, so shop and
                 // booster-pack cards get their tooltips too. dragCard is still
@@ -391,7 +426,7 @@ public class CompanionProbeView extends View {
         // Card indices are still used for DRAG (above), because a drag has to
         // follow one specific card across frames while align_cards re-sorts
         // the hand underneath it.
-        if (frame != null) {
+        if (canInput) {
             emit("CLICK:" + x + "|" + y + ":" + gen);
             return true;
         }
@@ -418,7 +453,9 @@ public class CompanionProbeView extends View {
         lastEvent = event;
         Log.i(TAG, "event -> " + event);
         BalatroActivity.postEvent(event);
-        invalidate();
+        if (fallbackDrawEnabled) {
+            invalidate();
+        }
     }
 
     // --- drawing ----------------------------------------------------------

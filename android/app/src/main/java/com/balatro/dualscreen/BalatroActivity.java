@@ -27,6 +27,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
 import android.view.Display;
+import android.view.Surface;
 import android.view.Window;
 import android.view.WindowManager;
 import androidx.annotation.Keep;
@@ -35,6 +36,7 @@ import com.balatro.dualscreen.companion.CompanionEventQueue;
 import com.balatro.dualscreen.companion.CompanionSnapshot;
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import org.love2d.android.GameActivity;
 /**
  * The game activity, subclassed so this project has somewhere to own the
@@ -431,6 +433,47 @@ public class BalatroActivity extends GameActivity {
     // take -- dsbridge via JNI MonitorEnter, the view via synchronized -- so
     // a blit can never read a half-written frame.
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // Zero-readback GPU SurfaceView handoff (OpenGL ES 3.0 EGLWindowSurface).
+    //
+    // CompanionProbeView is a SurfaceView; its Surface is exposed to dsbridge
+    // along with a 16-byte direct control block [seq, w, h, valid] so steady-
+    // state frames check surface validity in native memory with zero JNI calls.
+    // ------------------------------------------------------------------
+
+    private static final ByteBuffer SURFACE_CTRL =
+            ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+    private static Surface companionSurface;
+    private static int companionSurfaceSeq = 0;
+
+    public static void setCompanionSurface(Surface surface, int w, int h) {
+        synchronized (SURFACE_CTRL) {
+            companionSurface = (surface != null && surface.isValid() && w > 0 && h > 0)
+                    ? surface : null;
+            companionSurfaceSeq++;
+            SURFACE_CTRL.putInt(0, companionSurfaceSeq);
+            SURFACE_CTRL.putInt(4, companionSurface != null ? w : 0);
+            SURFACE_CTRL.putInt(8, companionSurface != null ? h : 0);
+            SURFACE_CTRL.putInt(12, companionSurface != null ? 1 : 0);
+            Log.i(TAG, "companion surface seq=" + companionSurfaceSeq
+                    + " valid=" + (companionSurface != null)
+                    + " size=" + w + "x" + h);
+        }
+    }
+
+    @Keep
+    public static ByteBuffer getCompanionSurfaceCtrlFromNative() {
+        return SURFACE_CTRL;
+    }
+
+    @Keep
+    public static Surface getCompanionSurfaceFromNative() {
+        synchronized (SURFACE_CTRL) {
+            return (companionSurface != null && companionSurface.isValid())
+                    ? companionSurface : null;
+        }
+    }
 
     private static ByteBuffer sharedFrame;
 

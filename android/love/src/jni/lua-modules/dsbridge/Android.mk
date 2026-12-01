@@ -27,6 +27,6 @@ LOCAL_C_INCLUDES := \
 # liblove".
 LOCAL_SHARED_LIBRARIES := liblove
 
-LOCAL_LDLIBS := -llog
+LOCAL_LDLIBS := -llog -landroid -lEGL -lGLESv3
 
 include $(BUILD_SHARED_LIBRARY)

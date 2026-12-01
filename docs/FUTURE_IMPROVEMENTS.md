@@ -3,29 +3,18 @@
 Este documento recoge mejoras de arquitectura, interfaz y experiencia de usuario detectadas al adaptar y probar el proyecto en el **Retroid Pocket Duo** (panel superior AMOLED 16:9 + panel inferior táctil AMOLED 4:3).
 
 > **Ya resuelto en este fork:**
+> - **Pipeline OpenGL ES Zero-Readback (`SurfaceView` + `EGLWindowSurface`):** `glBlitFramebuffer` directo en GPU desde el FBO de LÖVE a la pantalla secundaria sin `glReadPixels`, sin copias en CPU/JNI y sincronizado 1:1 a 60 / 120 FPS.
+> - **Escalado dinámico por relación de aspecto (`DS.panel_w / DS.panel_h`):** encuadre adaptable para paneles 4:3, 1.15:1 y 16:9 en Tienda, Selección de Ciega, Cash Out, Sobres Jumbo/Mega y Menús superpuestos (con ajuste automático de ancho y altura máxima).
 > - Selección táctil de **Tarots, Consumibles, Tienda y Sobres (Booster Packs)** en compilaciones base de Mac App Store (`PROD_mobile`) y escritorio.
 > - Eliminación de arrastres fantasma en la pantalla inferior y prioridad táctil para botones flotantes (`USE` / `SELECT` / `BUY`).
 > - **Navegación determinista con cruceta (D-pad) y stick** entre Mano ↔ Sobres ↔ Consumibles ↔ Jokers (incluyendo traducción de flechas de teclado Android y eliminación del punto muerto de 45°).
 > - **Reencuadre automático de cuadros de información (`h_popup` / `d_popup`)** y ajuste de márgenes en sobres para que ningún texto se recorte en pantallas 4:3.
 > - **Íconos de alerta (`!`)** sincronizados con la pantalla inferior en Menú Principal y Colección.
-> - **Optimizaciones para Retroid Pocket Duo:** vibración háptica nativa, sincronización real de refresco **60 Hz / 120 Hz** en ambas pantallas, ocultación automática de LEDs ausentes, exclusión de gestos laterales en Android 16 e intercambio de glifos **A/B estilo Retro/Switch**.
+> - **Optimizaciones para Retroid Pocket Duo:** vibración háptica nativa, sincronización de refresco **60 Hz / 120 Hz**, ocultación automática de LEDs ausentes, exclusión de gestos laterales en Android 16 e intercambio de glifos **A/B estilo Retro/Switch**.
 
 ---
 
-## 1. Renderizado e Integración Gráfica
-
-### 1.1 Pipeline OpenGL ES compartido sin lectura a CPU (`Zero-Readback`)
-- **Estado actual:** La pantalla secundaria se dibuja en un `Canvas` off-screen de LÖVE, se lee con `newImageData()` (`glReadPixels`, ~3.5 ms por frame cambiado) hacia un `ByteBuffer` directo compartido por JNI y se vuelca en un `Bitmap` en Android (`CompanionProbeView`).
-- **Mejora propuesta:** Reemplazar la vista por un `SurfaceView` / `TextureView` con un contexto EGL compartido (o `HardwareBuffer` en Android API 26+) para presentar la textura de la pantalla 2 directamente en GPU.
-- **Impacto:** Menor consumo de batería, cero tráfico de memoria GPU→CPU y fluidez constante a **120 FPS** incluso durante animaciones continuas (partículas, llamas y fondo animado).
-
-### 1.2 Escalado dinámico por relación de aspecto (`4:3` vs `1.15:1` vs `16:9`)
-- **Estado actual:** Secciones como `shop`, `blind_select`, `round_eval` y `overlay_menu` usan factores de relleno fijos (`OVERLAY_FILL = 0.80`, `SHOP_PAD`, `BLIND_PAD_*`).
-- **Mejora propuesta:** Derivar el factor de zoom y los márgenes laterales/verticales dinámicamente a partir de `DS.panel_w / DS.panel_h`, aprovechando mejor el ancho horizontal adicional del panel 4:3 sin dejar bandas vacías excesivas en Tienda o Selección de Ciega.
-
----
-
-## 2. Interfaz y Usabilidad en Pantalla Inferior (4:3)
+## 1. Interfaz y Usabilidad en Pantalla Inferior (4:3)
 
 ### 2.1 Consulta de `Run Info` (Manos de Póker) y `Peek Deck` en la pantalla inferior
 - **Estado actual:** Durante una partida (`G.STAGE == G.STAGES.RUN`), todos los `G.OVERLAY_MENU` (*Run Info*, *Blinds*, *View Deck*) se abren en la pantalla superior para no ocultar tu mano abajo.
