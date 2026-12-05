@@ -659,8 +659,32 @@ function gamepad.pack_shortcut(button)
     return false
 end
 
+--- Shop: your jokers/consumables sit on screen 1, the shop rows on screen 2, and
+--- vanilla's Down from an owned card drops focus altogether -- the next press
+--- then lands back on an owned Tarot, where LB is SELL, while you think the
+--- cursor is in the shop. Route Down into the shop and Up back out.
+local function shop_navigate(c, dir)
+    if not (DS and DS.active and G and G.STATE == G.STATES.SHOP and not G.OVERLAY_MENU) then
+        return false
+    end
+    local ft = c.focused and c.focused.target
+    local area = ft and ft.area
+    if not area then return false end
+    if dir == "D" and (area == G.jokers or area == G.consumeables) then
+        for _, a in ipairs({ G.shop_jokers, G.shop_vouchers, G.shop_booster }) do
+            local n = nearest_in_area(c, a, ft)
+            if n then focus_node(c, n); return true end
+        end
+    elseif dir == "U" and area == G.shop_jokers then
+        local n = nearest_in_area(c, G.jokers, ft) or pick_consumable(c)
+        if n then focus_node(c, n); return true end
+    end
+    return false
+end
+
 --- Called from the Controller:navigate_focus wrap. Returns true if handled.
 function gamepad.navigate(c, dir)
+    if dir and c and c.focused and shop_navigate(c, dir) then return true end
     if not dir or not c or not c.focused or not in_hand_context() then
         return false
     end
@@ -819,9 +843,20 @@ local function find_buttons(node, depth, found)
         if not cfg.func and not (fa and fa.button) then
             fa = fa or {}
             fa.button, fa.orientation, fa.offset = "a", "cri", { x = -0.15, y = 0 }
+            -- Pip only. Left unregistered, UIElement:set_values would also bind
+            -- A to this node in the controller's button registry, and that
+            -- binding outlives the button's usefulness: after a Skip the stale
+            -- entry on the skipped blind swallowed every A press.
+            fa.registered = true
+            fa._ds_pip = true
             cfg.focus_args = fa
             cfg.func = "set_button_pip"
         end
+    elseif cfg and cfg.focus_args and cfg.focus_args._ds_pip then
+        -- The button went inactive (skipped / upcoming blind): drop our pip.
+        local ch = node.children
+        if ch and ch.button_pip then ch.button_pip:remove(); ch.button_pip = nil end
+        cfg.focus_args, cfg.func = nil, nil
     end
     local ch = node.children
     if type(ch) == "table" then
@@ -837,6 +872,20 @@ function gamepad.decorate()
         return
     end
     local st = G.STATE
+
+    -- Scoring: screen 2 stacks chips x mult directly above the hand, so the
+    -- card popup left by the hand cursor lands on top of the result. Drop it
+    -- for the scoring/dealing states; the next hover brings it back.
+    if (st == G.STATES.HAND_PLAYED or st == G.STATES.DRAW_TO_HAND)
+       and G.hand and G.hand.cards then
+        for _, card in ipairs(G.hand.cards) do
+            if card.children.h_popup then
+                card.children.h_popup:remove()
+                card.children.h_popup = nil
+                card.config.h_popup, card.config.h_popup_config = nil, nil
+            end
+        end
+    end
 
     -- Arcana / Spectral: land on the first Tarot as soon as the row has settled.
     -- Vanilla's own recall fires on a timer and is dropped if the cards are
@@ -877,6 +926,44 @@ function gamepad.decorate()
             if c.snap_to then pcall(c.snap_to, c, { node = want }) end
         end
     end
+end
+
+--------------------------------------------------------------------------
+-- LB / RB BELONG TO THE FOCUSED CARD.
+--
+-- Vanilla binds a shoulder button to whichever button node registered LAST
+-- (Controller:add_to_registry inserts at [1]), not to the card under the
+-- cursor. LB is SELL on a joker/consumable and BUY AND USE on a shop
+-- consumable, so with one card highlighted in your slots and another in the
+-- shop, whichever got highlighted second answers -- and highlighting the shop
+-- Tarot first, then an owned one, made LB sell the owned card.
+--------------------------------------------------------------------------
+
+--- Called before vanilla handles a shoulder press. Returns true when the
+--- press must be swallowed.
+---  * The registry entry that belongs to the focused card moves to the front,
+---    so LB on a shop Tarot is BUY AND USE for THAT Tarot.
+---  * LB never SELLS a card the cursor is not on: a stray highlight left on an
+---    owned card (e.g. from a tap on screen 1) must not be sold by a press
+---    meant for the shop. RB is left alone -- it must still USE a Tarot that
+---    was highlighted before the cursor moved down to pick its targets.
+function gamepad.shoulder(button)
+    local c = G and G.CONTROLLER
+    local reg = c and c.button_registry and c.button_registry[button]
+    if not reg then return false end
+    local card = c.focused and c.focused.target
+    if card and card.ability then
+        for i = 2, #reg do
+            local n = reg[i].node
+            if n and not n.REMOVED and n.config and n.config.ref_table == card then
+                table.insert(reg, 1, table.remove(reg, i))
+                break
+            end
+        end
+    end
+    local n = reg[1] and reg[1].node
+    return button == "leftshoulder" and n and n.config
+        and n.config.button == "sell_card" and n.config.ref_table ~= card
 end
 
 --- (B) from anywhere on the top screen: bring the cursor back down.

@@ -952,6 +952,10 @@ function love.update(dt)
         -- systems at once.
         local orig_bpu = Controller.button_press_update
         Controller.button_press_update = function(self, button, dt)
+            if button == "leftshoulder" or button == "rightshoulder" then
+                local ok, swallow = pcall(gamepad.shoulder, button)
+                if ok and swallow then return end
+            end
             if (button == "dpleft" or button == "dpright")
                and gamepad.owns_horizontal() then
                 -- Vanilla would have stamped this for its hold-repeat
