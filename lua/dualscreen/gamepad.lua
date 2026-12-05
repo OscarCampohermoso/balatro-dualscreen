@@ -307,6 +307,14 @@ end
 --- love.gamepadpressed route.
 function gamepad.pressed(button)
     log("gamepadpressed " .. tostring(button))
+    if button == "a" or button == "b" then
+        local ok, took = pcall(gamepad.pack_shortcut, button)
+        if ok and took then return true end
+        if button == "b" then
+            ok, took = pcall(gamepad.go_down)
+            if ok and took then gamepad._swallow_b = true; return true end
+        end
+    end
     local code =
         (button == "dpleft"  and "left")  or
         (button == "dpright" and "right") or
@@ -336,6 +344,8 @@ end
 
 --- Release route. A that never moved a card is an ordinary stage/unstage.
 function gamepad.released(button)
+    if button == "a" and gamepad._swallow_a then gamepad._swallow_a = false; return true end
+    if button == "b" and gamepad._swallow_b then gamepad._swallow_b = false; return true end
     if button ~= "a" then return false end
     local was_held, moved = a_held, a_moved
     a_held, a_moved = false, false
@@ -611,6 +621,44 @@ local function return_to_hand(c)
     gamepad.sync_focus()
 end
 
+--- Arcana / Spectral packs. The hand is raised above the pack row, so a Tarot
+--- like Death or The Hanged Man is two rows away from the cards it needs.
+---   (A) on an already-armed Tarot that cannot be used yet -> jump to the hand
+---   (B) from the hand                                      -> back to that Tarot
+--- Returns true when the press was ours (vanilla must not see it).
+function gamepad.pack_shortcut(button)
+    local c = G and G.CONTROLLER
+    if not c or not in_hand_context() or not pack_uses_hand() or not G.pack_cards then
+        return false
+    end
+    local ft = c.focused and c.focused.target
+    if button == "a" then
+        -- A focused pack card already shows its USE button; "armed" means focused.
+        if gamepad.engaged or not ft or ft.area ~= G.pack_cards then
+            return false
+        end
+        local cons = ft.ability and ft.ability.consumeable
+        if not (cons and cons.max_highlighted) then return false end
+        local ok, usable = pcall(ft.can_use_consumeable, ft, true)
+        if ok and usable then return false end  -- ready: vanilla A uses it
+        gamepad._pack_card = ft
+        return_to_hand(c)
+        gamepad._swallow_a = true
+        return true
+    elseif button == "b" then
+        if not gamepad.engaged then return false end
+        local tgt = gamepad._pack_card
+        if not (tgt and not tgt.REMOVED and tgt.area == G.pack_cards and focusable(c, tgt)) then
+            tgt = nearest_in_area(c, G.pack_cards, gamepad.focused_card())
+        end
+        if not tgt then return false end
+        disengage_to(c, tgt)
+        gamepad._swallow_b = true
+        return true
+    end
+    return false
+end
+
 --- Called from the Controller:navigate_focus wrap. Returns true if handled.
 function gamepad.navigate(c, dir)
     if not dir or not c or not c.focused or not in_hand_context() then
@@ -623,18 +671,18 @@ function gamepad.navigate(c, dir)
         if dir ~= "U" then
             if dir == "D" then
                 local card = gamepad.focused_card()
+                -- Arcana / Spectral: the hand is raised ABOVE the pack row
+                -- (cardarea.lua:450), so Down from the hand reaches the pack.
+                if pack_uses_hand() then
+                    local p = nearest_in_area(c, G.pack_cards, card)
+                    if p then disengage_to(c, p); return true end
+                end
                 if card then park_cursor_on(c, card) end
             end
             return false
         end
 
         local card = gamepad.focused_card()
-
-        -- In Arcana / Spectral packs, pack cards sit directly above the hand.
-        if pack_uses_hand() then
-            local p = nearest_in_area(c, G.pack_cards, card)
-            if p then disengage_to(c, p); return true end
-        end
 
         local cons = pick_consumable(c)
         local joker = nearest_in_area(c, G.jokers, card)
@@ -661,16 +709,11 @@ function gamepad.navigate(c, dir)
             local nxt = step_in_area(c, G.pack_cards, ft, dir == "L" and -1 or 1)
             if nxt then disengage_to(c, nxt) end
             return true
-        elseif dir == "D" then
+        elseif dir == "U" then
             return_to_hand(c)
             return true
-        elseif dir == "U" then
-            local cons = pick_consumable(c)
-            if cons then disengage_to(c, cons); return true end
-            local j = nearest_in_area(c, G.jokers, ft)
-            if j then disengage_to(c, j); return true end
-            return true
         end
+        -- Down: vanilla reaches the Skip button below the pack row.
     end
 
     -- 3. Starting from G.consumeables (whether drawn on screen 2 or screen 1).
@@ -695,10 +738,6 @@ function gamepad.navigate(c, dir)
             if j then disengage_to(c, j) end
             return true
         elseif dir == "D" then
-            if pack_uses_hand() then
-                local p = nearest_in_area(c, G.pack_cards, ft)
-                if p then disengage_to(c, p); return true end
-            end
             return_to_hand(c)
             return true
         end
@@ -728,10 +767,6 @@ function gamepad.navigate(c, dir)
                 disengage_to(c, cons)
                 return true
             end
-            if pack_uses_hand() then
-                local p = nearest_in_area(c, G.pack_cards, ft)
-                if p then disengage_to(c, p); return true end
-            end
             return_to_hand(c)
             return true
         end
@@ -755,5 +790,119 @@ end
 --- the axis here AS WELL meant one stick flick was handled twice -- once by
 --- us, once by vanilla's conversion -- which is precisely the "second
 --- selection appears when moving left/right on the stick" report.
+
+--------------------------------------------------------------------------
+-- BOTTOM-SCREEN BUTTONS: (A) PIP, AUTO-FOCUS, AND "CURSOR IS UP THERE".
+--
+-- Vanilla gives Play/Discard an (X)/(Y) pip but select_blind and cash_out have
+-- no focus_args, so nothing says A presses them and, with the hand gone from
+-- screen 1, it is hard to tell whether the cursor is up top or down here.
+-- UIElement:update runs config.func every frame, so adding focus_args + func
+-- to the live config is enough for vanilla's own set_button_pip to build it.
+--------------------------------------------------------------------------
+
+local PIP_BUTTONS = { select_blind = "select", cash_out = "cash" }
+local SKIP_KEYS = { h_popup = true, d_popup = true, button_pip = true, parent = true,
+                    UIBox = true, area = true, role = true }
+local pip_tick = 0
+local pack_focused = nil
+
+local function find_buttons(node, depth, found)
+    if type(node) ~= "table" or node.REMOVED or depth > 14 then return end
+    local cfg = node.config
+    local kind = cfg and PIP_BUTTONS[cfg.button]
+    if kind then
+        found[kind] = found[kind] or node
+        -- cash_out already carries focus_args = {snap_to = true}: keep that,
+        -- add the pip fields beside it.
+        local fa = cfg.focus_args
+        if not cfg.func and not (fa and fa.button) then
+            fa = fa or {}
+            fa.button, fa.orientation, fa.offset = "a", "cri", { x = -0.15, y = 0 }
+            cfg.focus_args = fa
+            cfg.func = "set_button_pip"
+        end
+    end
+    local ch = node.children
+    if type(ch) == "table" then
+        for k, sub in pairs(ch) do
+            if not SKIP_KEYS[k] then find_buttons(sub, depth + 1, found) end
+        end
+    end
+end
+
+--- Per-tick (cheap: only walks UI in the two states that have the buttons).
+function gamepad.decorate()
+    if not (DS and DS.active and G and G.STAGE == G.STAGES.RUN and G.STATE and G.STATES) then
+        return
+    end
+    local st = G.STATE
+
+    -- Arcana / Spectral: land on the first Tarot as soon as the row has settled.
+    -- Vanilla's own recall fires on a timer and is dropped if the cards are
+    -- still moving, which left the hand cursor armed -- so the first A selected
+    -- a hand card instead of working the pack.
+    if (st == G.STATES.TAROT_PACK or st == G.STATES.SPECTRAL_PACK) and G.pack_cards then
+        local c = G.CONTROLLER
+        if pack_focused ~= G.pack_cards and c and c.HID and c.HID.controller
+           and in_hand_context() and not c.focused.target then
+            local card = G.pack_cards.cards and G.pack_cards.cards[1]
+            local t, vt = card and card.T, card and card.VT
+            if card and t and vt and focusable(c, card)
+               and math.abs(t.x - vt.x) < 0.05 and math.abs(t.y - vt.y) < 0.05 then
+                pack_focused = G.pack_cards
+                disengage_to(c, card)
+            end
+        end
+        return
+    end
+
+    if st ~= G.STATES.BLIND_SELECT and st ~= G.STATES.ROUND_EVAL then return end
+    pip_tick = pip_tick + 1
+    if pip_tick % 6 ~= 1 then return end
+    local found = {}
+    for _, box in pairs(G.I and G.I.UIBOX or {}) do
+        if type(box) == "table" and not box.REMOVED then find_buttons(box.UIRoot, 0, found) end
+    end
+    local want = (st == G.STATES.BLIND_SELECT) and found.select or found.cash
+    local c = G.CONTROLLER
+    if want and c and c.HID and c.HID.controller and not G.OVERLAY_MENU then
+        -- Vanilla drops a snap onto a node that is still sliding in (the
+        -- cursor lands where the node WAS, update_focus then sees no
+        -- collision), so wait until it has settled, and stop the moment the
+        -- player has focused anything themselves.
+        local t, vt = want.T, want.VT
+        local settled = t and vt and math.abs(t.x - vt.x) < 0.02 and math.abs(t.y - vt.y) < 0.02
+        if settled and not c.focused.target and focusable(c, want) then
+            if c.snap_to then pcall(c.snap_to, c, { node = want }) end
+        end
+    end
+end
+
+--- (B) from anywhere on the top screen: bring the cursor back down.
+function gamepad.go_down()
+    -- Inside an overlay B is vanilla's Back: let it close the menu.
+    if G.OVERLAY_MENU then return false end
+    local ok, sections = pcall(require, "dualscreen.sections")
+    if not ok or not sections.focus_on_top(true) then return false end
+    local c = G.CONTROLLER
+    if in_hand_context() then
+        return_to_hand(c)
+        return true
+    end
+    local st = G.STATE
+    local found = {}
+    for _, box in pairs(G.I and G.I.UIBOX or {}) do
+        if type(box) == "table" and not box.REMOVED then find_buttons(box.UIRoot, 0, found) end
+    end
+    local node = (st == G.STATES.BLIND_SELECT and found.select)
+        or (st == G.STATES.ROUND_EVAL and found.cash)
+        or (G.shop_jokers and G.shop_jokers.cards and G.shop_jokers.cards[1])
+    if node and c.snap_to then
+        pcall(c.snap_to, c, { node = node })
+        return true
+    end
+    return false
+end
 
 return gamepad

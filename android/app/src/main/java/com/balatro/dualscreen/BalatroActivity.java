@@ -19,9 +19,11 @@
 package com.balatro.dualscreen;
 
 import android.content.pm.ActivityInfo;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -64,6 +66,7 @@ public class BalatroActivity extends GameActivity {
     private boolean windowFocused;
 
     private CompanionDisplayManager companion;
+    private PowerManager.OnThermalStatusChangedListener thermalListener;
 
     /**
      * Static, because JNI resolves these against the activity's class via
@@ -96,6 +99,51 @@ public class BalatroActivity extends GameActivity {
             companion.setForceNoSecondaryDisplay(true);
         }
         companion.start();
+        registerThermalMonitor();
+    }
+
+    private void registerThermalMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return;
+        }
+        try {
+            final PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null) {
+                return;
+            }
+            updateThermalStatus(pm.getCurrentThermalStatus());
+            thermalListener = new PowerManager.OnThermalStatusChangedListener() {
+                @Override
+                public void onThermalStatusChanged(int status) {
+                    updateThermalStatus(status);
+                }
+            };
+            pm.addThermalStatusListener(thermalListener);
+        } catch (Exception e) {
+            Log.w(TAG, "thermal listener setup failed", e);
+        }
+    }
+
+    private void unregisterThermalMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalListener == null) {
+            return;
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null) {
+                pm.removeThermalStatusListener(thermalListener);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "thermal listener teardown failed", e);
+        }
+        thermalListener = null;
+    }
+
+    private static void updateThermalStatus(int status) {
+        synchronized (SURFACE_CTRL) {
+            SURFACE_CTRL.putInt(16, status);
+        }
+        Log.i(TAG, "thermal status=" + status);
     }
 
     /**
@@ -136,6 +184,14 @@ public class BalatroActivity extends GameActivity {
         super.onResume();
         activityResumed = true;
         Log.i(TAG, "onResume");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    updateThermalStatus(pm.getCurrentThermalStatus());
+                }
+            } catch (Exception ignored) {}
+        }
         updateForeground();
     }
 
@@ -162,6 +218,7 @@ public class BalatroActivity extends GameActivity {
             instance = null;
         }
         EVENTS.clear();
+        unregisterThermalMonitor();
         if (companion != null) {
             companion.stop();
             companion = null;
@@ -438,12 +495,13 @@ public class BalatroActivity extends GameActivity {
     // Zero-readback GPU SurfaceView handoff (OpenGL ES 3.0 EGLWindowSurface).
     //
     // CompanionProbeView is a SurfaceView; its Surface is exposed to dsbridge
-    // along with a 16-byte direct control block [seq, w, h, valid] so steady-
-    // state frames check surface validity in native memory with zero JNI calls.
+    // along with a 20-byte direct control block [seq, w, h, valid, thermal] so
+    // steady-state frames check surface validity and device thermal headroom in
+    // native memory with zero JNI calls.
     // ------------------------------------------------------------------
 
     private static final ByteBuffer SURFACE_CTRL =
-            ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+            ByteBuffer.allocateDirect(20).order(ByteOrder.nativeOrder());
     private static Surface companionSurface;
     private static int companionSurfaceSeq = 0;
 

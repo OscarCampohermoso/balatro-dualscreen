@@ -287,8 +287,12 @@ local function overlay_extent()
     end
     if not x0 or not x1 or not y0 or not y1 then return nil end
 
+    -- A dialog WIDER than the room is real: Credits > Sounds is built from
+    -- very long licence lines. Returning nil for it sent region() down its
+    -- default zoom-in path, so that one tab appeared bigger than all the
+    -- others and was clipped on both sides. Report it and let region() fit it.
     local w, h = x1 - x0, y1 - y0
-    if w <= 0 or w >= tw or h <= 0 then return nil end
+    if w <= 0 or h <= 0 then return nil end
     return (x0 + x1) * 0.5, (y0 + y1) * 0.5, w, h
 end
 
@@ -613,8 +617,11 @@ end
 --- Tooltips and use/buy buttons are drawn for the same reason: they live in
 --- G.I.POPUP with their own pass (game.lua:2901) and do not follow their card's
 --- parent.
+local fit_side_buttons
+
 local function draw_card_furniture(ctx, area, sc, scx, scy)
     if not area or not area.cards then return end
+    fit_side_buttons(ctx, area, 0, 0, sc, scx, scy)
 
     -- DO NOT draw use_button / buy_button here. They are UIBoxes whose config
     -- carries `parent = self` (card.lua:4589), so Card:draw already renders
@@ -667,27 +674,89 @@ end
 ---      draw time. Tooltips do not take input, so a draw-only shift is safe.
 ---
 --- Returns the clamp shift in room tiles for ctx.draw_offset.
-local POPUP_MARGIN_PX = 8
+local POPUP_MARGIN_PX = 18
 
---- Visible tile-space bounds (x, y, w, h) of a popup UIBox, including any
---- secondary info boxes arranged alongside `mid = true` inside UIRoot.
+--- Visible tile-space bounds (x, y, w, h) of a popup UIBox, walking the entire
+--- UIElement tree AND nested show_infotip `children.info` boxes recursively so
+--- neither left-side nor right-side tooltips/badges can ever overflow or get
+--- shaved by the CRT bezel curve.
 local function popup_bounds(p)
-    local t = (p.UIRoot and p.UIRoot.T) or p.T
-    local x0, y0 = t.x, t.y
-    local x1, y1 = t.x + t.w, t.y + t.h
-    local kids = p.UIRoot and p.UIRoot.children
-    if kids then
-        for _, ch in pairs(kids) do
-            local ct = type(ch) == "table" and ch.T or nil
-            if ct and (ct.w or 0) > 0 and (ct.h or 0) > 0 then
-                if ct.x < x0 then x0 = ct.x end
-                if ct.y < y0 then y0 = ct.y end
-                if ct.x + ct.w > x1 then x1 = ct.x + ct.w end
-                if ct.y + ct.h > y1 then y1 = ct.y + ct.h end
+    local root_t = (p.UIRoot and p.UIRoot.T) or p.T
+    local x0, y0 = root_t.x, root_t.y
+    local x1, y1 = root_t.x + root_t.w, root_t.y + root_t.h
+
+    local function grow(ct)
+        if ct and (ct.w or 0) > 0 and (ct.h or 0) > 0 then
+            if ct.x < x0 then x0 = ct.x end
+            if ct.y < y0 then y0 = ct.y end
+            if ct.x + ct.w > x1 then x1 = ct.x + ct.w end
+            if ct.y + ct.h > y1 then y1 = ct.y + ct.h end
+        end
+    end
+
+    local function walk(node, depth)
+        if type(node) ~= "table" or node.REMOVED or depth > 8 then return end
+        grow(node.T)
+        grow(node.VT)
+        if node.UIRoot and node.UIRoot ~= node then
+            walk(node.UIRoot, depth + 1)
+        end
+        local ch = node.children
+        if type(ch) == "table" then
+            -- Named side-attached boxes (show_infotip `info`, button_pip, etc.)
+            local info = ch.info
+            if info and not info.REMOVED then
+                walk(info, depth + 1)
+            end
+            for _, sub in pairs(ch) do
+                if type(sub) == "table" and sub ~= info and sub ~= node then
+                    walk(sub, depth + 1)
+                end
             end
         end
     end
+
+    walk(p, 0)
     return x0, y0, x1 - x0, y1 - y0
+end
+
+--- Flip right-anchored card side buttons (`use_button` / `buy_and_use_button`
+--- with align == 'cr') to 'cl' whenever they would protrude past the right edge
+--- of the bottom screen (e.g. rightmost consumable at top-right, rightmost shop
+--- or booster card). Updating the real alignment keeps DS.HASH2 hitboxes exact.
+fit_side_buttons = function(ctx, area, dx, dy, sc, ax, ay)
+    if not area or not area.cards or not ctx or not ctx.to_panel then return end
+    dx = dx or 0
+    local s = sc or 1
+    local function tx(x)
+        if s ~= 1 and ax then return dx + ax + (x - ax) * s end
+        return x + dx
+    end
+    local limit_px = (ctx.w or 0) - POPUP_MARGIN_PX
+    if limit_px <= 0 then return end
+
+    for _, card in ipairs(area.cards) do
+        local ch = card and card.children
+        if ch and card.T then
+            for _, key in ipairs({ "use_button", "buy_and_use_button" }) do
+                local btn = ch[key]
+                local al = btn and not btn.REMOVED and btn.alignment
+                if al and al.type == "cr" then
+                    local bt = (btn.UIRoot and btn.UIRoot.T) or btn.T
+                    local bw = (bt and bt.w and bt.w > 0) and bt.w or 1.35
+                    local ox = (al.offset and al.offset.x) or -0.4
+                    local right_tile = card.T.x + card.T.w + ox + bw
+                    local right_px = ctx.to_panel(tx(right_tile), card.T.y)
+                    if right_px > limit_px then
+                        al.type = "cl"
+                        al.offset = al.offset or { x = 0, y = 0 }
+                        al.offset.x = -ox
+                        if btn.align_to_major then pcall(btn.align_to_major, btn) end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function fit_popup(ctx, card, p, sc, scx, scy)
@@ -1579,6 +1648,7 @@ sections.list = {
             -- of this element. Align what is drawn.
             local dx, dy, ax, ay = cons_panel_offset()
             if not dx then return end
+            fit_side_buttons(ctx, c, dx, dy, CONS_SCALE, ax, ay)
             ctx.draw_offset(c, dx, dy, CONS_SCALE, ax, ay)
             -- CardArea:draw skips the controller's focused/dragged target so it
             -- can be rendered last; draw it here with the same panel offset so
@@ -1707,7 +1777,10 @@ sections.list = {
 
             local wmin = tw / OVERLAY_ZOOM
             if w < wmin then w = wmin end
-            if w > tw then w = tw end
+            -- Normally capped at the room's width, but a dialog wider than the
+            -- room (Credits > Sounds) must still be shown whole.
+            local wmax = math.max(tw, (ow or 0) / fill_w)
+            if w > wmax then w = wmax end
 
             local h = (aspect > 0) and (w / aspect) or (w * (th / tw))
             cx = cx or (tw * 0.5)
@@ -1939,6 +2012,110 @@ function sections.draw(ctx)
             s.overlay(ctx)
         end
     end
+    sections.draw_focus_hint(ctx)
+end
+
+local function focus_target()
+    local c = G and G.CONTROLLER
+    return c and c.focused and c.focused.target or nil
+end
+
+-- The hint is about where the cursor IS, but a stale cursor is not news: when
+-- the bottom view changes (a round starts, the shop opens) or the player
+-- touches screen 2, the controller focus can stay parked on a top joker while
+-- everything the player is looking at is down here. Mute the hint for that one
+-- target until the cursor actually moves.
+local mute_target, last_view
+
+function sections.mute_focus_hint()
+    mute_target = focus_target()
+end
+
+--- Is the controller cursor on something that lives on screen 1?
+--- Not a list entry on purpose: owns() asks every section's live(), so a
+--- section whose live() called owns() would recurse.
+--- `raw` ignores the mute (B-to-come-down must work on a muted cursor too).
+function sections.focus_on_top(raw)
+    if G and G.STATE and G.STATES then
+        local view = snap().hand_is_live() and "hand" or G.STATE
+        if view ~= last_view then
+            last_view = view
+            mute_target = focus_target()
+        end
+    end
+    if not (DS and DS.active and G and G.STAGE == G.STAGES.RUN) then return false end
+    -- An overlay opened during a run (deck viewer, Run Info, Options) lives on
+    -- screen 1, so a cursor inside it IS on the top screen; no early-out here.
+    local c = G.CONTROLLER
+    if not (c and c.HID and c.HID.controller) then return false end
+    local ft = focus_target()
+    if not ft or ft.REMOVED then return false end
+    -- Walk up the bond chain: a button inside a per-blind option box (or any
+    -- UIBox bonded to a section's box) is only owned through its major.
+    local m, guard = ft, 0
+    while m and guard < 12 do
+        if sections.owns(m) or (m.UIBox and sections.owns(m.UIBox)) then return false end
+        m = (m.role and m.role.major) or m.parent
+        guard = guard + 1
+    end
+    if not raw and ft == mute_target then return false end
+    return true
+end
+
+--- "Cursor is up there" pill, drawn last at the panel's top-centre, in the
+--- game's own font and panel colours so it reads as part of the UI: dark panel,
+--- red pointer, and the red (B) pip the Back buttons use.
+function sections.draw_focus_hint(ctx)
+    if not sections.focus_on_top() or not ctx.r then return end
+    local f = G.LANG and G.LANG.font and G.LANG.font.FONT
+    local C = G.C
+    if not (f and C and C.BLACK and C.RED) then return end
+
+    local h = ctx.S * 0.5                       -- pill height
+    local s = (h * 0.52) / f:getHeight()        -- text scale
+    local sp = (h * 0.4) / f:getHeight()        -- pip letter scale
+    local gap = h * 0.32
+    local tri = h * 0.32
+    local pip = h * 0.66
+    local t1, t2 = "Cursor on top screen", "Go down"
+    if G.OVERLAY_MENU then t1, t2 = "Menu open on top screen", "Back" end
+    local w1, w2 = f:getWidth(t1) * s, f:getWidth(t2) * s
+    local w = gap + tri + gap * 0.7 + w1 + gap * 1.3 + pip + gap * 0.6 + w2 + gap
+    local x0 = (G.ROOM.T.x + ctx.r.x + ctx.r.w / 2) * ctx.S - w / 2
+    local y0 = (G.ROOM.T.y + ctx.r.y) * ctx.S + h * 0.3
+    local cy = y0 + h / 2
+    local ty = cy - f:getHeight() * s / 2
+    local line = math.max(2, h * 0.07)
+
+    love.graphics.push("all")
+    love.graphics.setColor(0, 0, 0, 0.35)                       -- drop shadow
+    love.graphics.rectangle("fill", x0, y0 + h * 0.12, w, h, h * 0.3, h * 0.3)
+    love.graphics.setColor(C.BLACK)
+    love.graphics.rectangle("fill", x0, y0, w, h, h * 0.3, h * 0.3)
+    love.graphics.setColor(C.L_BLACK or C.GREY)
+    love.graphics.setLineWidth(line)
+    love.graphics.rectangle("line", x0, y0, w, h, h * 0.3, h * 0.3)
+
+    local x = x0 + gap
+    love.graphics.setColor(C.RED)                               -- up pointer
+    love.graphics.polygon("fill", x + tri / 2, cy - tri / 2, x, cy + tri / 2, x + tri, cy + tri / 2)
+    x = x + tri + gap * 0.7
+
+    love.graphics.setFont(f)
+    love.graphics.setColor(C.WHITE or { 1, 1, 1, 1 })
+    love.graphics.print(t1, x, ty, 0, s, s)
+    x = x + w1 + gap * 1.3
+
+    love.graphics.setColor(C.WHITE or { 1, 1, 1, 1 })           -- (B) pip
+    love.graphics.circle("fill", x + pip / 2, cy, pip / 2)
+    love.graphics.setColor(C.RED)
+    love.graphics.circle("fill", x + pip / 2, cy, pip / 2 - line)
+    love.graphics.setColor(C.WHITE or { 1, 1, 1, 1 })
+    love.graphics.print("B", x + pip / 2 - f:getWidth("B") * sp / 2, cy - f:getHeight() * sp / 2, 0, sp, sp)
+    x = x + pip + gap * 0.6
+
+    love.graphics.print(t2, x, ty, 0, s, s)
+    love.graphics.pop()
 end
 
 return sections

@@ -35,8 +35,8 @@ local led = {}
 
 local SAMPLE_W, SAMPLE_H = 64, 36
 
-local SAMPLE_MS   = 0.1     -- seconds between samples/sends
-local LERP_FACTOR = 0.3     -- per-send step toward the target
+local SAMPLE_MS   = 0.25    -- 4 Hz avoids frequent glReadPixels stalls & heat
+local LERP_FACTOR = 0.4     -- per-send step toward the target
 local MIN_DELTA   = 2       -- 0..255 channel change worth an IPC
 
 -- HOW THE FRAME BECOMES ONE COLOUR: PICK A HUE, DO NOT AVERAGE ONE.
@@ -274,6 +274,12 @@ function led.reconcile()
         -- Disabled: forget our state so re-enabling starts from the live
         -- colour instead of easing out of something stale.
         cur = nil
+        return
+    end
+
+    -- Pause glReadPixels frame sampling whenever the device reaches MODERATE+
+    -- thermal status, preventing GPU->CPU stalls from adding heat.
+    if bridge.thermal_status and bridge.thermal_status() >= 2 then
         return
     end
 

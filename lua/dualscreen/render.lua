@@ -529,7 +529,15 @@ function render.draw(canvas, w, h)
         love.graphics.pop()
     end
 
-    sections.draw(ctx)
+    -- Vanilla stops G.hand / G.play / G.deck drawing while the deck viewer is
+    -- open (cardarea.lua:278), because on one screen the viewer covers them. In
+    -- a run the viewer opens on screen 1, so THIS screen's hand must keep
+    -- drawing: lift the flag for this pass only, and always restore it.
+    local viewing_deck = G.VIEWING_DECK
+    G.VIEWING_DECK = nil
+    local drew, derr = pcall(sections.draw, ctx)
+    G.VIEWING_DECK = viewing_deck
+    if not drew then error(derr, 0) end
 
 
     if render.CALIBRATE then

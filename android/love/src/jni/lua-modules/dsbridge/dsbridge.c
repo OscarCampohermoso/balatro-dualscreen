@@ -660,6 +660,13 @@ static int l_gpu_ready(lua_State *L) {
     return 1;
 }
 
+/* dsbridge.thermal_status() -> integer (Android PowerManager THERMAL_STATUS_*) */
+static int l_thermal_status(lua_State *L) {
+    int status = ensure_surf_ctrl() ? (int) g_surf_ctrl_ptr[4] : 0;
+    lua_pushinteger(L, status);
+    return 1;
+}
+
 /*
  * dsbridge.present_canvas(src_w, src_h) -> boolean
  *
@@ -751,6 +758,11 @@ static int l_present_canvas(lua_State *L) {
 
     /* Restore screen 1's surface and LOVE's exact GL state. */
     eglMakeCurrent(dpy, main_draw, main_read, ctx);
+    if (first_bind) {
+        /* Re-assert VSync on screen 1 so eglSwapInterval(0) on the companion
+         * surface can never bleed across to the primary window on Adreno. */
+        eglSwapInterval(dpy, 1);
+    }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint) prev_read_fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint) prev_draw_fbo);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
@@ -781,6 +793,7 @@ static const luaL_Reg dsbridge_lib[] = {
     { "panel_size", l_panel_size },
     { "present_canvas", l_present_canvas },
     { "gpu_ready", l_gpu_ready },
+    { "thermal_status", l_thermal_status },
     { "push_pixels", l_push_pixels },
     { "push_pixels2", l_push_pixels2 },
     { "set_leds", l_set_leds },

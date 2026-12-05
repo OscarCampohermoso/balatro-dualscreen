@@ -127,6 +127,15 @@ function bridge.gpu_ready()
     return okp and res and true or false
 end
 
+--- Android PowerManager thermal status (0=NONE, 1=LIGHT, 2=MODERATE, 3=SEVERE+).
+function bridge.thermal_status()
+    if not ds or not ds.thermal_status then
+        return 0
+    end
+    local okp, res = pcall(ds.thermal_status)
+    return (okp and type(res) == "number") and res or 0
+end
+
 --- Blit the currently bound LOVE Canvas straight to screen 2's EGLSurface.
 function bridge.present_canvas(w, h)
     if not ds or not ds.present_canvas then

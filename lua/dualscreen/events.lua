@@ -14,8 +14,12 @@
 
 local events = {}
 
+-- Not while an overlay (deck viewer, Run Info, Options) is open: those are
+-- modal and live on screen 1, the game is paused behind them, and a hand tap
+-- from screen 2 would queue an action the player cannot see happening.
 local function in_run()
     return G and G.STAGE == G.STAGES.RUN and G.hand and G.hand.cards
+       and not G.OVERLAY_MENU
 end
 
 local function log(msg)
@@ -198,6 +202,53 @@ handlers.HOVER_END = function()
     set_hover(hovering, false)
     hovering = nil
     return true
+end
+
+--- Clear orphaned card tooltips (e.g. a hovered Steel/Gold card moving from
+--- G.hand into G.deck or G.discard, where it turns face-down and is_hand_popup
+--- stops hiding its h_popup on screen 1).
+local function purge_pile_popups(area)
+    local cards = area and area.cards
+    if not cards then return end
+    for i = 1, #cards do
+        local c = cards[i]
+        local ch = c and c.children
+        if ch and (ch.h_popup or ch.d_popup) and c.facing == "back" then
+            if c.stop_hover then pcall(c.stop_hover, c) end
+            if ch.h_popup then
+                pcall(function() ch.h_popup:remove() end)
+                ch.h_popup = nil
+            end
+            if ch.d_popup then
+                pcall(function() ch.d_popup:remove() end)
+                ch.d_popup = nil
+            end
+        end
+    end
+end
+
+function events.reconcile_hover()
+    if hovering then
+        local dead = hovering.REMOVED
+            or not DS.active
+            or hovering.facing == "back"
+            or (hovering.states and hovering.states.hover and not hovering.states.hover.can)
+            or (G and ((G.deck and hovering.area == G.deck)
+                       or (G.discard and hovering.area == G.discard)))
+        if dead then
+            set_hover(hovering, false)
+            local ch = hovering.children
+            if ch and ch.h_popup then
+                pcall(function() ch.h_popup:remove() end)
+                ch.h_popup = nil
+            end
+            hovering = nil
+        end
+    end
+    if G then
+        purge_pile_popups(G.deck)
+        purge_pile_popups(G.discard)
+    end
 end
 
 --- A generic tap, resolved against the screen-2 draw hash.

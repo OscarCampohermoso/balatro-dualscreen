@@ -181,14 +181,79 @@ end
 -- booster pack scales its cards independently of the pack's own UI.
 DS.defer_area = nil
 
+-- PEEK DECK / VIEW DECK labels on the deck. Vanilla draws VIEW DECK centred ON
+-- the pile, only while the cursor is on the deck or the Play/Discard buttons,
+-- where it sits over the card art and reads as noise. With two screens the
+-- player needs both labels at once: park VIEW DECK above the pile (PEEK DECK is
+-- already beside it) and show the pair together.
+local function place_deck_labels(deck)
+    local v = deck.children and deck.children.view_deck
+    if not v or not v.set_alignment then return end
+    local want = DS.active and "tm" or "cm"
+    if v._ds_type ~= want then
+        v._ds_type = want
+        v:set_alignment({ type = want, offset = { x = 0, y = DS.active and -0.15 or 0 } })
+    end
+    if DS.active and deck.children.peek_deck then
+        local vanilla_draws = G.deck_preview
+            or (not deck.under_overlay and deck.states.collide.is)
+            or (G.buttons and not G.buttons.under_overlay and G.buttons.states.collide.is
+                and G.CONTROLLER.HID.controller)
+        if not vanilla_draws then v:draw() end
+    end
+end
+
 if CardArea and CardArea.draw then
     local orig_cardarea_draw = CardArea.draw
     function CardArea:draw(...)
         if hidden_from_screen1(self) then return end
         if DS.rendering_screen2 and DS.defer_area == self then return end
-        return orig_cardarea_draw(self, ...)
+        local r = orig_cardarea_draw(self, ...)
+        if self == G.deck then pcall(place_deck_labels, self) end
+        return r
     end
     DS.log("wrapped CardArea:draw")
+end
+
+-- PEEK DECK (hold LT) was written for one screen: it hides Play/Discard and
+-- lowers the hand 1.9 tiles (cardarea.lua:238) to make room for the preview
+-- above it. Here the preview is on screen 1 and the hand on screen 2, so the
+-- bottom hand must not move -- and RT while peeking opens the deck viewer, which
+-- pauses the game with the hand frozen in the lowered spot.
+local PEEK_HAND_DROP = 1.9   -- the literal in cardarea.lua:238
+
+if CardArea and CardArea.move then
+    local orig_cardarea_move = CardArea.move
+    function CardArea:move(dt, ...)
+        if self == G.hand and G.deck_preview and DS.active and snapshot.hand_is_live() then
+            local dp = G.deck_preview
+            G.deck_preview = nil            -- hand computes its position as if not peeking
+            local ok, res = pcall(orig_cardarea_move, self, dt, ...)
+            G.deck_preview = dp
+            if not ok then error(res, 0) end
+            return res
+        end
+        return orig_cardarea_move(self, dt, ...)
+    end
+    DS.log("wrapped CardArea:move")
+end
+
+--- Per tick: keep the preview where vanilla puts it relative to a LOWERED hand
+--- (the hand stays up now), and keep Play/Discard on screen 2 while peeking or
+--- viewing the deck.
+local function peek_reconcile()
+    if not (DS.active and G and G.STATES and snapshot.hand_is_live()) then return end
+    local dp = G.deck_preview
+    if dp and not dp._ds_shifted and dp.alignment and dp.alignment.offset then
+        dp._ds_shifted = true
+        local o = dp.alignment.offset
+        dp:set_alignment({ offset = { x = o.x, y = o.y + PEEK_HAND_DROP } })
+    end
+    local b = G.buttons
+    if b and b.states and not b.states.visible and G.STATE == G.STATES.SELECTING_HAND
+       and (dp or G.VIEWING_DECK) then
+        b.states.visible = true
+    end
 end
 
 -- Touch highlight parity for consumables, jokers, shop items, and booster packs.
@@ -721,15 +786,23 @@ function love.update(dt)
     -- behind DS.active here.
     pcall(layout.reconcile)
     pcall(hud.reconcile)
+    pcall(events.reconcile_hover)
+    pcall(gamepad.decorate)
+    pcall(peek_reconcile)
 
-    -- The frame-rate cap. One idempotent assignment per tick:
-    -- vanilla's love.run sleeps the remainder of 1/G.FPS_CAP each frame
-    -- (main.lua:81-82) and nothing else writes the global, so this is the
-    -- entire mechanism. 60 halves CPU/GPU work against the ~119 fps
-    -- free-run; "off" means 120 -- the panel's refresh -- rather than
-    -- vanilla's unbounded 500, which the menu was measured wasting at
-    -- 142 fps once the frame path stopped throttling it.
-    G.FPS_CAP = settings.fps60() and 60 or 120
+    -- Frame-rate cap + active Android thermal protection.
+    -- If PowerManager reports THERMAL_STATUS_MODERATE (2) or higher, hold at
+    -- 60 FPS until the device cools back to NONE/LIGHT (<= 1) so sustained
+    -- plugged-in sessions never climb toward 80 C.
+    local thermal = bridge.thermal_status()
+    if thermal >= 2 and not DS._thermal_throttled then
+        DS._thermal_throttled = true
+        DS.log("thermal status=" .. tostring(thermal) .. " -> auto-capping 60 FPS")
+    elseif thermal <= 1 and DS._thermal_throttled then
+        DS._thermal_throttled = false
+        DS.log("thermal status=" .. tostring(thermal) .. " -> thermal cap cleared")
+    end
+    G.FPS_CAP = (settings.fps60() or DS._thermal_throttled) and 60 or 120
     if DS._last_fps_cap ~= G.FPS_CAP then
         DS._last_fps_cap = G.FPS_CAP
         pcall(bridge.set_target_fps, G.FPS_CAP)
@@ -991,16 +1064,22 @@ function love.update(dt)
     --
     -- Cheap enough to do unconditionally: a JNI getter returning a short
     -- string, at most once per push (30 Hz).
-    local w, h = bridge.panel_size()
-    if w and w > 0 and (w ~= DS.panel_w or h ~= DS.panel_h) then
-        DS.log(("panel size %dx%d (was %dx%d)"):format(w, h, DS.panel_w, DS.panel_h))
-        DS.panel_w, DS.panel_h = w, h
-        last_signature = nil   -- geometry changed, so the last snapshot is stale
+    DS._size_poll_tick = (DS._size_poll_tick or 0) + 1
+    if DS.panel_w == 0 or (DS._size_poll_tick % 30) == 1 then
+        local w, h = bridge.panel_size()
+        if w and w > 0 and (w ~= DS.panel_w or h ~= DS.panel_h) then
+            DS.log(("panel size %dx%d (was %dx%d)"):format(w, h, DS.panel_w, DS.panel_h))
+            DS.panel_w, DS.panel_h = w, h
+            last_signature = nil   -- geometry changed, so the last snapshot is stale
+        end
     end
 
     -- 1. Drain events from screen 2 and apply them.
     local applied = false
     for _, ev in ipairs(bridge.poll_events()) do
+        -- Touching screen 2 means the player is down here, whatever the
+        -- controller focus is still parked on up top.
+        pcall(sections.mute_focus_hint)
         if events.dispatch(ev) then
             applied = true
         end
@@ -1182,11 +1261,19 @@ function love.draw()
     end
 
     frame_n = frame_n + 1
-    -- With the zero-readback EGL SurfaceView path active there is no
-    -- glReadPixels stall or CPU copy, so screen 2 runs locked 1:1 with
-    -- screen 1 at both 60 and 120 FPS. Only throttle when on CPU fallback.
-    local gpu_fast = bridge.gpu_ready()
-    local n = (gpu_fast or (G.FPS_CAP and G.FPS_CAP <= 70)) and 1 or DS.PUSH_EVERY
+    -- Thermal & GPU pacing: keep screen 2 at ~60 Hz effective (n=1 when capped
+    -- at 60 FPS, n=2 when screen 1 runs at 120 FPS so we don't double fragment
+    -- shader heat to 240 full-screen passes/sec), and step down to 30 Hz if
+    -- Android reports SEVERE+ thermal throttling (>= 3).
+    local thermal_draw = bridge.thermal_status()
+    local n
+    if thermal_draw >= 3 then
+        n = (G.FPS_CAP and G.FPS_CAP <= 70) and 2 or 4
+    elseif G.FPS_CAP and G.FPS_CAP <= 70 then
+        n = 1
+    else
+        n = DS.PUSH_EVERY
+    end
     if n < 1 then n = 1 end
     if not force_push and (frame_n % n) ~= 0 then
         return
