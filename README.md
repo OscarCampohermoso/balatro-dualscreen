@@ -10,6 +10,11 @@ features are discovered through capability checks, not by model name.
 
 > **This mod is free.** If you paid money for it, demand a refund.
 
+> **Fork of [rosbean/balatro-dualscreen](https://github.com/rosbean/balatro-dualscreen).**
+> Thank you to **Rosbean** for creating Balatro Dual Screen; this fork builds
+> on that work with fixes and Retroid Pocket Duo improvements. Please visit
+> and star the original repository.
+
 ---
 
 |  |  |
@@ -137,20 +142,14 @@ game's own `main.lua`.
 Design decisions and the reasoning behind them are recorded in
 [`docs/decisions/`](docs/decisions/).
 
-## Support
-
-If you enjoy this and want to say thank you:
-
-[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/rosbean)
-
-Entirely optional, and always appreciated.
-
 ## Licence and credits
 
 Released under the **GNU General Public License v3.0** — see [`COPYING`](COPYING).
 
 This project stands on work others did first:
 
+- **[balatro-dualscreen](https://github.com/rosbean/balatro-dualscreen)**
+  (GPL-3.0) by Rosbean — the original project this repository is forked from.
 - **[BanjoRecomp](https://github.com/BanjoRecomp/BanjoRecomp)** (GPL-3.0) — the
   working dual-screen Android implementation this one learned from. Code is
   lifted and adapted from it, which is why this project is GPL-3.0.

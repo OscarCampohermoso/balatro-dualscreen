@@ -246,7 +246,7 @@ function settings.install()
     -- The Ko-fi button's callback. pcall'd: openURL can be refused by the
     -- OS, and a settings button must never take the game down.
     G.FUNCS.dualscreen_kofi = function()
-        pcall(love.system.openURL, "https://ko-fi.com/rosbean")
+        pcall(love.system.openURL, "https://ko-fi.com/shaoran70")
     end
 
     local orig_create_tabs = create_tabs
@@ -351,7 +351,7 @@ function settings.install()
                 config = { align = "cm", padding = 0.06 },
                 nodes = {
                     { n = G.UIT.T, config = {
-                        text = "Balatro Dual Screen mod by Rosbean.",
+                        text = "Balatro Dual Screen by Rosbean. Fork by OscarCampohermoso.",
                         scale = 0.3, colour = G.C.UI.TEXT_LIGHT, shadow = true,
                     } },
                 },
