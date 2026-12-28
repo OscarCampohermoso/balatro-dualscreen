@@ -1,0 +1,109 @@
+name: Release APK
+
+# Builds the PUBLISHABLE APK (no Balatro inside) and attaches it to a GitHub
+# release. Runs when a version tag is pushed (git tag v0.2 && git push origin
+# v0.2), or by hand from the Actions tab for an existing tag.
+#
+# Signing secrets (Settings -> Secrets and variables -> Actions):
+#   BALATRO_KEYSTORE_BASE64  base64 of the release .jks
+#   BALATRO_STORE_PASSWORD   keystore password
+#   BALATRO_KEY_ALIAS        key alias
+#   BALATRO_KEY_PASSWORD     key password
+# Without them the job stops: a debug-signed release could not be updated
+# later without every player uninstalling and losing their saves.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release (e.g. v0.2)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      NDK_VERSION: "27.0.12077973"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check the tag matches the app version
+        run: |
+          name=$(grep '^app.version_name=' android/gradle.properties | cut -d= -f2)
+          if [ "v$name" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match app.version_name=$name in android/gradle.properties"
+            exit 1
+          fi
+
+      - name: Install the NDK
+        run: |
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Guard checks (no Balatro code or assets)
+        run: python3 tools/check_guards.py
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.BALATRO_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.BALATRO_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BALATRO_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.BALATRO_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets are missing; refusing to publish a debug-signed APK."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/keys" ~/.gradle
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keys/release.jks"
+          {
+            echo "BALATRO_STORE_FILE=$RUNNER_TEMP/keys/release.jks"
+            echo "BALATRO_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "BALATRO_KEY_ALIAS=$KEY_ALIAS"
+            echo "BALATRO_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "ndkVersion=$NDK_VERSION"
+          } >> ~/.gradle/gradle.properties
+
+      - name: Build the release APK
+        run: python3 tools/build.py --release --output "dist/BalatroDualScreen-$TAG.apk"
+
+      - name: Verify the signature
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --print-certs "dist/BalatroDualScreen-$TAG.apk" | tee dist/signature.txt
+          if grep -q "CN=Android Debug" dist/signature.txt; then
+            echo "::error::APK is debug-signed"; exit 1
+          fi
+          rm dist/signature.txt
+          (cd dist && sha256sum *.apk > SHA256SUMS)
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Balatro Dual Screen $TAG" --generate-notes
+          fi
+
+      - name: Clean up the keystore
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
